@@ -1,7 +1,7 @@
 /*
 Purpose: Persist global plugin preferences in Orca via window.orca.storage (`storage:own`).
 */
-/// <reference path="/Applications/Orca.app/Contents/Resources/plugins/types/orca-frame.d.ts" />
+/// <reference path="./orca-frame.d.ts" />
 import type { PreferencesStore } from '../webview/PreferencesStore';
 
 export type OrcaStorageLike = {

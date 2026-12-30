@@ -1,7 +1,7 @@
 /*
 Purpose: Replace VS Code webview HostClient with an Orca sandboxed-ui custom editor transport backed by sql.js.
 */
-/// <reference path="/Applications/Orca.app/Contents/Resources/plugins/types/orca-frame.d.ts" />
+/// <reference path="./orca-frame.d.ts" />
 import { CsvImport } from '../CsvImport';
 import type { Action, Result, Status } from '../protocol';
 import { pickGlobalPreferences, type PreferencesStore } from '../webview/PreferencesStore';

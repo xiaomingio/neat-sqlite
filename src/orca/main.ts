@@ -1,7 +1,7 @@
 /*
 Purpose: Orca custom editor entry point mounting neat-sqlite's SqliteEditor with theme sync.
 */
-/// <reference path="/Applications/Orca.app/Contents/Resources/plugins/types/orca-frame.d.ts" />
+/// <reference path="./orca-frame.d.ts" />
 import { SqliteEditor } from '../webview/SqliteEditor';
 import { HostClient } from './HostClient';
 import { createOrcaPreferencesStore } from './OrcaPreferencesStore';
