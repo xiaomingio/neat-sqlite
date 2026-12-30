@@ -1,6 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "neat-sqlite",
+  "publisher": "xiaomingio",
   "name": "Neat SQLite",
   "author": {
     "name": "xiaomingio"
