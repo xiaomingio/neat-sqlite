@@ -1,7 +1,7 @@
 {
   "name": "neat-sqlite",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Browse SQLite tables and safely edit records with staged changes and transaction saves.",
   "license": "AGPL-3.0-only",
   "engines": {

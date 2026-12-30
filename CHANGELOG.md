@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Include plugin icon (`assets/icon.png`) in Orca plugin manifest and release bundle.
+- Add unified `deploy`, `deploy:vscode`, and `deploy:orca` release scripts.
+
 ## 0.2.0
 
 - Add zero-native-dependency Orca plugin support powered by in-memory `sql.js` WebAssembly (`build/orca/`), with persistent preferences via `orca.storage` (`storage:own`).
