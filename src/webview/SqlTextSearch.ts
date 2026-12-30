@@ -9,7 +9,7 @@ import { RegexReplacement } from '../RegexReplacement';
 import type { SearchHit, SearchResult } from '../protocol';
 import { searchSnippet } from '../SearchSnippet';
 const encoder = new TextEncoder();
-export type SqlSearchOptions = { scope: 'table' | 'selection'; search: string; replacement?: string; matchCase: boolean; regex: boolean };
+export type SqlSearchOptions = { scope: 'table' | 'selection'; search: string; replacement?: string; matchCase: boolean; regex: boolean; wholeWord?: boolean };
 type Match = { from: number; to: number; insert: string; hit: SearchHit };
 export class SqlTextSearch {
   private selection: EditorSelection;
@@ -26,9 +26,11 @@ export class SqlTextSearch {
     const add = (from: number, to: number, insert: string) => { if (matches.length >= 10000 || Date.now() - started > 5000) throw new Error('SQL text search exceeds 10,000 matches or 5 seconds. Narrow the selection.'); const before = source.slice(from, to); outputBytes += bytes(insert) - bytes(before); if (outputBytes > 1024 * 1024) throw new Error('The replaced SQL text exceeds 1 MiB. Narrow the replacement.'); // Previews show the match within its line, so results are recognizable without opening each one.
       const line = state.doc.lineAt(from); const start = from - line.from; const end = Math.min(to, line.to) - line.from; const after = line.text.slice(0, start) + insert + (to <= line.to ? line.text.slice(end) : '');
       matches.push({ from, to, insert, hit: { key: `${from}:${to}`, column: 'SQL text', ...searchSnippet(line.text, after, start, end), type: 'text', offset: line.number - 1 } }); };
-    const pattern = options.regex ? RE2JS.compile(options.search, options.matchCase ? 0 : RE2JS.CASE_INSENSITIVE) : undefined;
+    const useRegex = options.regex || options.wholeWord;
+    const sourcePattern = options.regex ? options.search : RE2JS.quote(options.search);
+    const pattern = useRegex ? RE2JS.compile(options.wholeWord ? `\\b(?:${sourcePattern})\\b` : sourcePattern, options.matchCase ? 0 : RE2JS.CASE_INSENSITIVE) : undefined;
     for (const range of ranges) {
-      if (pattern) { const text = source.slice(range.from, range.to); const matcher = pattern.matcher(text); while (matcher.find()) { const from = matcher.start(); const to = matcher.end(); const insert = options.replacement === undefined ? matcher.group() ?? '' : RegexReplacement.expand(matcher, text, options.replacement, Math.max(0, 1024 * 1024 - outputBytes + bytes(matcher.group() ?? ''))); add(range.from + from, range.from + to, insert); } }
+      if (pattern) { const text = source.slice(range.from, range.to); const matcher = pattern.matcher(text); while (matcher.find()) { const from = matcher.start(); const to = matcher.end(); const insert = options.replacement === undefined ? matcher.group() ?? '' : options.regex ? RegexReplacement.expand(matcher, text, options.replacement, Math.max(0, 1024 * 1024 - outputBytes + bytes(matcher.group() ?? ''))) : options.replacement; add(range.from + from, range.from + to, insert); } }
       else { const cursor = new SearchCursor(state.doc, options.search, range.from, range.to, options.matchCase ? undefined : text => text.toLocaleLowerCase()); while (!cursor.next().done) add(cursor.value.from, cursor.value.to, options.replacement ?? source.slice(cursor.value.from, cursor.value.to)); }
     }
     const token = `sql-text:${++this.sequence}`; this.cached = { token, doc: source, signature: JSON.stringify(options), matches }; return { count: matches.length, changes: matches.filter(match => source.slice(match.from, match.to) !== match.insert).length, samples: matches.slice(0, 1000).map(match => match.hit), token, truncated: matches.length > 1000 };

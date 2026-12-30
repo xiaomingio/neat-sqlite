@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "id": "neat-sqlite",
+  "name": "Neat SQLite",
+  "author": {
+    "name": "xiaomingio"
+  },
+  "execution": "sandboxed-ui",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "neat-sqlite-editor",
+        "title": "Neat SQLite",
+        "extensions": [
+          ".sqlite",
+          ".sqlite3",
+          ".db",
+          ".db3"
+        ],
+        "priority": "default",
+        "contentKind": "bytes",
+        "frame": "isolated",
+        "entry": "dist/index.html"
+      }
+    ]
+  }
+}

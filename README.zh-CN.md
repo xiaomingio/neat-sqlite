@@ -4,22 +4,23 @@
 
 [English](README.md) | 简体中文
 
-在 VS Code 中浏览、查询和编辑本地 SQLite 数据库。通过紧凑的表格处理关联数据，执行自定义 SQL，并导入或导出 CSV。
+在 VS Code 和 Orca 中浏览、查询和编辑本地 SQLite 数据库。通过紧凑的表格处理关联数据，执行自定义 SQL，并导入或导出 CSV。
 
 [在 VS Code Marketplace 安装](https://marketplace.visualstudio.com/items?itemName=xiaomingio.neat-sqlite) · [问题反馈](https://github.com/xiaomingio/neat-sqlite/issues)
 
-支持 Windows、macOS 和 Linux 的 x64 与 ARM64 架构。VS Code 会自动安装与你的平台匹配的扩展包。
+同时支持 **VS Code**（Windows、macOS 和 Linux 的 x64 与 ARM64 架构，自动安装对应平台的原生包）和 **Orca**（基于 `sql.js` WebAssembly，零原生依赖）。
 
 ![数据表浏览与编辑](assets/screenshots/workbench.png)
 
 ## 功能
 
-- 分页浏览数据表和只读视图，支持各列筛选和多列排序
-- 可同时按多个字段排序，先添加的字段优先；排序面板列出全部排序字段，可切换方向、调整顺序、查看生成的 `ORDER BY` 并全部重置
+- 打开数据表时自动自适应列宽，分页浏览数据表和只读视图，支持各列筛选和多列排序
+- 可同时按多个字段排序，先添加的字段优先；点击列名旁的轻量排序按钮即可切换升序/降序（Shift+单击累加多列排序），排序面板列出全部排序字段，可切换方向、调整顺序、查看生成的 `ORDER BY` 并全部重置
 - 构建文本、正则、值、数字、空、非空或自定义 WHERE 条件，下方实时预览 SQL；不同字段的条件以 AND 组合
 - 选择行、列或不连续单元格；复制和粘贴要求完整矩形选区；状态栏显示所选数值的求和、平均值、最小值和最大值
 - 跨表暂存单元格修改、新增、删除、CSV 导入和文本替换，按 Ctrl/Cmd+S 通过一个事务统一保存
-- 按 Ctrl/Cmd+F 查找、Ctrl/Cmd+R 替换，在可常驻的紧凑面板中切换全表或精确选区，可选正则表达式与捕获组替换
+- 统一浮动查找与替换条（Ctrl/Cmd+F 查找、Ctrl/Cmd+R 展开替换），支持 **Aa**（区分大小写）、**ab**（全字匹配）与 **.\***（RE2 正则表达式）；输入后自动定位命中项，正文内命中文字 `<mark>` 高亮并带脉冲动画；支持全表或精确选区、逐项替换与全部替换
+- 工具栏提供三档行密度切换（**Comfortable** / **Compact** / **Ultra**），VS Code 与 Orca 双端共用并自动持久化
 - 填充选区、向下填充、复制记录，通过记录详情编辑多行文本和 JSON，并沿外键查看关联记录
 - SQL 编辑器支持高亮、表名与字段补全、取消执行、查询历史、保存常用查询和结果 CSV 导出
 - 创建表、添加、重命名或删除字段、管理索引和视图，并通过 SQL 立即执行写入
@@ -31,20 +32,25 @@
 
 ## 表格操作
 
-- 表头第一行显示字段名，第二行显示类型和主键。已激活的排序、筛选按钮以橙色背景常驻；悬停或键盘聚焦时显示全部四个工具。省略号菜单集中提供排序、筛选、固定和隐藏操作
+- 打开数据表时自动根据当前内容自适应列宽；也可拖动列边缘手动调整，或双击列边缘重新适应内容
+- 表头采用两行布局：第一行显示字段名，第二行保留数据类型和 `PK` 主键标记。通过纯 CSS 优先保证字段名文字可读，列变窄时辅助控件自动退让
+- 列名后提供轻量排序按钮（单击切换升序/降序，Shift+单击累加多列排序）；右侧常驻 `⋮` 全集菜单，集中提供排序、多列排序、筛选、固定、自适应列宽、左右移动显示顺序、选中整列、隐藏和字段结构操作。已激活的排序、筛选状态保持高亮
+- 拖动表头（≥5 px）可调整显示顺序，单击表头选中整列
+- 点击左上角 `#` 角标打开全表快捷菜单：自适应全部列宽、取消全部固定列、显示全部隐藏列、全选当前页
+- 行号居中显示，悬停行号显示轻量 `⋮` 行操作菜单（同样支持右键、Context Menu 或 Shift+F10 打开）
+- 工具栏右侧提供三档行密度切换（**Comfortable** / **Compact** / **Ultra**），VS Code 与 Orca 双端共用并自动持久化
 - 工具栏会提示鼠标所在或获得焦点的控件的操作方法
 - 使用方向键、Home/End、Ctrl/Cmd+Home/End 和 Page Up/Down 导航，方向键可继续移动到相邻页；按 Enter 或 F2 编辑
 - 通过底部分页控件切换页面、调整每页行数或跳页；排序和筛选作用于完整查询，完成后才分页
-- 拖动列边缘调整列宽，双击列边缘适应内容
 - 表格和 SQL 结果中的多行文本在一行内显示，换行处以 `↵` 标记；编辑、复制、保存与导出保留原文
 
 **显示布局不会修改数据库。** 排序、列顺序、列宽、固定列和隐藏列只影响编辑器中的显示。拖动调整列顺序不会改变数据库文件里的字段顺序：SQLite 只能通过重建数据表来改变字段顺序，这可能影响约束、触发器、视图以及依赖字段位置的程序。
 
-右键行号可新增记录、复制、带字段名复制、编辑记录、复制记录和删除记录。右键已完整选中的行会保留多行选区，其他情况先选中该行。聚焦行号后可按 Context Menu 或 Shift+F10 打开菜单；数据菜单也提供新增记录入口。
+通过行号菜单（悬停 `⋮`、右键或 Shift+F10）可新增记录、复制、带字段名复制、编辑记录、复制记录和删除记录。右键已完整选中的行会保留多行选区，其他情况先选中该行；数据菜单也提供新增记录入口。
 
 ## 查找与替换
 
-快捷键和编辑菜单在编辑器右上角打开紧凑的非模态面板，与 VS Code 查找框类似。面板打开时仍可选择单元格或编辑 SQL，新的选区会更新“选区”范围；面板会遮挡定位到的匹配项时移到底部。面板按当前标签操作，Escape 或关闭按钮关闭。在 **SQL 查询** 中，查找与替换针对 SQL 文本，查询结果保持只读。替换 SQL 文本只修改草稿，不执行 SQL；范围可选“全部 SQL”或“选区”（打开搜索时选中的文本），可通过编辑器撤销恢复。在 **数据** 中，按 Ctrl/Cmd+F 打开表格搜索，按 Ctrl/Cmd+R 打开时勾选“替换”。勾选后显示替换文本框和操作，取消勾选时只查找、不修改数据。可以搜索全部字段或指定字段，并通过搜索框旁的 **Aa**（区分大小写，Alt+C）和 **.\***（正则表达式，Alt+R）切换选项。按 Enter 查找全部，再按 Enter 跳到下一项，Shift+Enter 跳到上一项。结果中会高亮每个值的首个匹配。
+快捷键和编辑菜单在编辑器右上角打开统一的非模态浮动查找与替换条。面板打开时仍可选择单元格或编辑 SQL，新的选区会更新“选区”范围；面板会遮挡定位到的匹配项时自动移到底部。面板按当前标签操作，Escape 或关闭按钮关闭。在 **SQL 查询** 中，查找与替换针对 SQL 文本，查询结果保持只读。替换 SQL 文本只修改草稿，不执行 SQL；范围可选“全部 SQL”或“选区”（打开搜索时选中的文本），可通过编辑器撤销恢复。在 **数据** 中，按 Ctrl/Cmd+F 打开表格搜索，按 Ctrl/Cmd+R 打开时自动展开替换。可以搜索全部字段或指定字段，并通过搜索框旁的 **Aa**（区分大小写，Alt+C）、**ab**（全字匹配，Alt+W）和 **.\***（正则表达式，Alt+R）切换选项。输入后自动执行搜索并定位到首个匹配项；按 Enter 跳到下一项，Shift+Enter 跳到上一项。命中文字在单元格内以 `<mark>` 高亮，当前定位项带有脉冲动画提示。
 
 “全表”覆盖所有分页与待保存修改，忽略当前表格筛选条件。“选区”使用打开搜索时当前已加载页中精确选中的单元格，保留不连续选区。使用选区前在表格中选中单元格；选区过期或数据变化时需要重新选择。首次默认全表，显式选择的范围可以记忆。
 
@@ -74,7 +80,8 @@ CSV 第一行为字段名，文件最多 8 MiB、10,000 条记录。导入时映
 
 ## 安装
 
-在 VS Code 扩展列表中安装 **Neat SQLite - Database Editor**，或运行 `npm run package` 构建当前平台的 VSIX，在 VS Code 中选择 **扩展 → 从 VSIX 安装…**。打开 `.sqlite`、`.sqlite3`、`.db` 或 `.db3` 文件，或运行 **Neat SQLite: Open Database** 命令。
+- **VS Code**：在 VS Code 扩展列表中安装 **Neat SQLite - Database Editor**，或运行 `npm run package:vscode` 构建当前平台的 VSIX，在 VS Code 中选择 **扩展 → 从 VSIX 安装…**。打开 `.sqlite`、`.sqlite3`、`.db` 或 `.db3` 文件，或运行 **Neat SQLite: Open Database** 命令。
+- **Orca**：运行 `npm run build:orca` 构建基于 `sql.js` WebAssembly（零原生依赖）的插件包，然后将 `build/orca/` 目录加载到 Orca（例如 `orca plugin dev load ./build/orca`）。即可在 Orca 自定义编辑器中直接打开 `.sqlite`、`.sqlite3`、`.db` 或 `.db3` 文件。
 
 ## 本地开发
 
@@ -85,12 +92,12 @@ npm install
 npm run typecheck
 npm test
 npm run build
-npx playwright install chromium --only-shell
-npm run test:ui
-npm run package
+npm run build:vscode
+npm run build:orca
+npm run package:vscode
 ```
 
-VSIX 输出至 `release/`，对应当前操作系统与 CPU 架构；包内 SQLite 原生模块需要与安装目标平台匹配。运行 `npm run sample` 可生成 `examples/sample-workbench.sqlite`，包含 12,000 条订单、24,000 条明细、关联表、视图和类型边界数据，已有数据库保持不变。[示例指南](examples/README.md) 提供分页练习、SQL 查询与 CSV 导入文件。运行 `npm run icon` 由 `assets/icon.svg` 生成 `assets/icon.png`。
+`npm run build:vscode` 将 VS Code 扩展包构建至 `build/vscode/`，`npm run build:orca` 将零原生依赖的 Orca WebAssembly 插件包构建至 `build/orca/`。`npm run package:vscode` 将 VSIX 输出至 `release/`，对应当前操作系统与 CPU 架构；VS Code 包内 SQLite 原生模块需要与安装目标平台匹配。`examples/` 提供示例数据库、SQL 查询与 CSV 导入文件，详见[示例指南](examples/README.md)。
 
 ## 许可证
 

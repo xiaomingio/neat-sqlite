@@ -37,6 +37,11 @@ try {
   });
   const manifest = await readFile(join(directory, 'extension.vsixmanifest'), 'utf8');
   assert(manifest.includes(`TargetPlatform="${target}"`), 'VSIX target mismatch');
+  const pkg = JSON.parse(await readFile(join(directory, 'extension/package.json'), 'utf8'));
+  assert(pkg.publisher && typeof pkg.publisher === 'string', 'Missing publisher in packaged extension/package.json');
+  assert(pkg.name && typeof pkg.name === 'string', 'Missing name in packaged extension/package.json');
+  assert(pkg.version && typeof pkg.version === 'string', 'Missing version in packaged extension/package.json');
+  assert(manifest.includes(`Publisher="${pkg.publisher}"`), 'VSIX publisher mismatch');
   const natives = names.filter((name) => name.endsWith('.node'));
   assert.deepEqual(natives, ['extension/node_modules/sqlite3/build/Release/node_sqlite3.node']);
   const binary = await readFile(join(directory, natives[0]));

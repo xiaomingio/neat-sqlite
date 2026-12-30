@@ -12,19 +12,84 @@ import { setIcon } from './Icons';
 import { applyEdits, format as formatJson, parseTree, type ParseError } from 'jsonc-parser';
 import { SqlWorkspace, type SqlPreferences } from './SqlWorkspace';
 import { singleLineText, renderCellText } from './CellText';
-import { SearchPanel, type SearchPreferences } from './SearchPanel';
+import { SearchPanel, type SearchHighlight, type SearchPreferences } from './SearchPanel';
 import { DatabaseTools } from './DatabaseTools';
 import { QuickGuide, type GuideStep } from './QuickGuide';
 type Point = { row: number; column: number };
 const PAGE_SIZE = 200;
+const MAX_HIGHLIGHT_MATCHES = 50;
+function buildHighlightRegex(hl: SearchHighlight | null): RegExp | null {
+  if (!hl || !hl.query) return null;
+  const escaped = hl.regex ? hl.query : hl.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = hl.wholeWord ? `\\b(?:${escaped})\\b` : escaped;
+  try {
+    return new RegExp(pattern, hl.caseSensitive ? 'g' : 'gi');
+  } catch {
+    return null;
+  }
+}
+function appendTextWithLineBreaks(parent: Node, text: string): void {
+  let offset = 0;
+  for (const match of text.matchAll(/\r\n|[\r\n\u2028\u2029]/g)) {
+    if (match.index > offset) parent.appendChild(document.createTextNode(text.slice(offset, match.index)));
+    const marker = document.createElement('span');
+    marker.className = 'line-break';
+    marker.textContent = match[0];
+    parent.appendChild(marker);
+    offset = match.index + match[0].length;
+  }
+  if (offset < text.length) parent.appendChild(document.createTextNode(text.slice(offset)));
+}
+function renderCellWithHighlight(target: HTMLElement, value: string, regex: RegExp | null, isPulseCell: boolean): void {
+  if (!regex || !value) {
+    renderCellText(target, value);
+    return;
+  }
+  regex.lastIndex = 0;
+  const frag = document.createDocumentFragment();
+  let offset = 0;
+  let count = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(value)) !== null) {
+    const start = match.index;
+    const text = match[0];
+    if (text.length === 0) {
+      if (regex.lastIndex >= value.length) break;
+      regex.lastIndex++;
+      continue;
+    }
+    if (start > offset) appendTextWithLineBreaks(frag, value.slice(offset, start));
+    const mark = document.createElement('mark');
+    mark.className = isPulseCell ? 'neat-search-match neat-search-match-active neat-search-pulse' : 'neat-search-match';
+    appendTextWithLineBreaks(mark, text);
+    frag.appendChild(mark);
+    offset = start + text.length;
+    count++;
+    if (count >= MAX_HIGHLIGHT_MATCHES) break;
+  }
+  if (count === 0) {
+    renderCellText(target, value);
+    return;
+  }
+  if (offset < value.length) appendTextWithLineBreaks(frag, value.slice(offset));
+  target.replaceChildren(frag);
+}
 /** Tips keys for the top-level menus. */
 const MENU_TIPS: Record<string, string> = { File: 'Click: save, export, snapshot, or refresh', View: 'Click: table list, columns, and sort order', Edit: 'Click: undo, copy, paste, or set values', Data: 'Click: add, delete, or filter records', Settings: 'Click: change the interface language' };
 const MIN_COLUMN_WIDTH = 120;
 const MAX_COLUMN_WIDTH = 800;
+const AUTO_FIT_MAX_WIDTH = 480;
 /** Menu entry: label, action, optional shortcut text, and availability (defaults to enabled). */
 type Command = [label: string, action: () => void, shortcut?: string, enabled?: boolean];
 type ViewState = { offset: number; pageSize?: number; sort?: Query['sort']; filters?: ColumnFilter[]; widths: Record<string, number>; hidden: string[]; pinned: string[]; order: string[]; scrollTop: number; scrollLeft: number };
-type Preferences = { language: 'en' | 'zh-CN'; theme?: 'light' | 'dark'; collapsed: boolean; sidebarWidth: number; table?: string; views: Record<string, ViewState>; sql?: SqlPreferences; search?: SearchPreferences };
+type RowDensity = 'comfortable' | 'compact' | 'ultra';
+const DENSITY_ROW_HEIGHT: Record<RowDensity, number> = { comfortable: 36, compact: 28, ultra: 22 };
+const DENSITY_OPTIONS: ReadonlyArray<{ value: RowDensity; label: string; short: string; title: string }> = [
+  { value: 'comfortable', label: 'Comfortable', short: 'Co', title: 'Row density: comfortable' },
+  { value: 'compact', label: 'Compact', short: 'C', title: 'Row density: compact' },
+  { value: 'ultra', label: 'Ultra', short: 'U', title: 'Row density: ultra' },
+];
+type Preferences = { language: 'en' | 'zh-CN'; theme?: 'light' | 'dark'; density?: RowDensity; collapsed: boolean; sidebarWidth: number; table?: string; views: Record<string, ViewState>; sql?: SqlPreferences; search?: SearchPreferences };
 export class SqliteEditor {
   private readonly preferences: Preferences;
   private readonly locale: Locale;
@@ -53,6 +118,8 @@ export class SqliteEditor {
   private searchOrigin?: { table: string; view: ViewState };
   /** Set while search moves the grid selection to a match, so that move does not redefine the Selection scope. */
   private locating = false;
+  private pulseTarget?: { table: string; rowKey: string; column: string };
+  private pulseTimer?: ReturnType<typeof setTimeout>;
   private readonly navigation: { table: string; view: ViewState }[] = [];
   private readonly selection = new CellSelection();
   private dragAxis?: 'rows' | 'columns';
@@ -78,6 +145,7 @@ export class SqliteEditor {
   private dragImage?: HTMLElement;
   private measurer?: CanvasRenderingContext2D | null;
   private readonly defaultWidths = new Map<string, number>();
+  private readonly autoFittedTables = new Set<string>();
   private readonly hint = element('span', 'toolbar-hint');
   private readonly tooltips = new Tooltips(this.hint, (text, params) => this.t(text, params));
   /** Selection to apply after a keyboard page change finishes loading. */
@@ -86,7 +154,8 @@ export class SqliteEditor {
   private readonly queryVersions = new WeakMap<ViewState, number>();
   constructor(private readonly root: HTMLElement, private readonly host: HostClient) {
     const saved = host.getState<Partial<Preferences>>();
-    this.preferences = { language: saved?.language === 'zh-CN' ? 'zh-CN' : 'en', theme: saved?.theme, collapsed: saved?.collapsed ?? false, sidebarWidth: saved?.sidebarWidth ?? 200, table: saved?.table, views: saved?.views ?? {}, sql: saved?.sql ?? {}, search: saved?.search ?? {} };
+    const density: RowDensity = saved?.density === 'comfortable' || saved?.density === 'ultra' ? saved.density : 'compact';
+    this.preferences = { language: saved?.language === 'zh-CN' ? 'zh-CN' : 'en', theme: saved?.theme, density, collapsed: saved?.collapsed ?? false, sidebarWidth: saved?.sidebarWidth ?? 200, table: saved?.table, views: saved?.views ?? {}, sql: saved?.sql ?? {}, search: saved?.search ?? {} };
     this.locale = new Locale(this.preferences.language);
     this.host.onStatus = (status, external) => { const refresh = external || this.status.pending > 0 && status.pending === 0; this.status = status; this.renderStatus(); this.renderList(); if (refresh && !this.busy) void this.perform(() => this.loadPage()); };
     this.host.onFlush = async () => { await this.activeFlush?.(); };
@@ -108,8 +177,9 @@ export class SqliteEditor {
     new MutationObserver(() => { if (!this.preferences.theme) this.applyTheme(); }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     const endDrag = () => { const wasDragging = this.dragging || this.dragAxis; this.dragging = false; this.dragAxis = undefined; if (wasDragging) this.renderSelection(); };
     window.addEventListener('pointerup', endDrag); window.addEventListener('pointercancel', endDrag);
-    document.addEventListener('pointerdown', event => { if (!this.guide?.open && this.activeMenu && !this.activeMenu.contains(event.target as Node) && !(event.target as Element).closest('.menu-button, .table-chooser, .column-filter-button')) this.closeMenu(); });
+    document.addEventListener('pointerdown', event => { if (!this.guide?.open && this.activeMenu && !this.activeMenu.contains(event.target as Node) && !(event.target as Element).closest('.menu-button, .table-chooser, .column-filter-button, .neat-column-more-btn, .neat-row-more-btn, .row-number.corner > button')) this.closeMenu(); });
     document.addEventListener('keydown', event => this.keydown(event));
+    this.applyDensity(this.preferences.density ?? 'compact', false);
     this.applyTheme(); this.renderShell();
   }
   async start(): Promise<void> { await this.perform(async () => { const result = await this.host.request({ type: 'metadata' }); this.tables = result.tables ?? []; await this.selectTable(this.preferences.table ?? this.tables[0]?.name); }); }
@@ -182,10 +252,25 @@ export class SqliteEditor {
     const undo = button('', () => this.undoRedo(false), 'undo-button icon-button'); setIcon(undo, 'undo'); undo.dataset.tooltip = 'Click: undo the last unsaved change'; undo.title = this.t('Undo'); undo.setAttribute('aria-label', this.t('Undo'));
     const redo = button('', () => this.undoRedo(true), 'redo-button icon-button'); setIcon(redo, 'redo'); redo.dataset.tooltip = 'Click: redo the undone change'; redo.title = this.t('Redo'); redo.setAttribute('aria-label', this.t('Redo'));
     const hint = this.hint; this.tooltips.refresh();
+    const densityGroup = element('div', 'neat-density-switch');
+    densityGroup.setAttribute('role', 'group');
+    densityGroup.setAttribute('aria-label', this.t('Row density'));
+    const currentDensity = this.preferences.density ?? 'compact';
+    for (const option of DENSITY_OPTIONS) {
+      const btn = button('', () => this.applyDensity(option.value, true));
+      btn.dataset.densityOption = option.value;
+      btn.title = this.t(option.title);
+      btn.setAttribute('aria-label', this.t(option.title));
+      btn.setAttribute('aria-pressed', String(option.value === currentDensity));
+      const full = element('span', 'neat-density-label-full', this.t(option.label));
+      const short = element('span', 'neat-density-label-short', option.short);
+      btn.append(full, short);
+      densityGroup.append(btn);
+    }
     const help = button('', () => this.help(), 'icon-button'); setIcon(help, 'help'); help.dataset.tooltip = 'Click: open the quick guide'; help.setAttribute('aria-label', this.t('Help')); help.title = this.t('Quick guide');
     const theme = button('', () => { this.preferences.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; this.applyTheme(); this.persist(); }, 'icon-button theme-button'); theme.dataset.tooltip = 'Click: switch between light and dark themes'; theme.setAttribute('aria-label', this.t('Toggle theme')); theme.title = this.t('Toggle theme');
     setIcon(theme, document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon');
-    this.toolbar.append(undo, redo, hint, help, theme);
+    this.toolbar.append(undo, redo, hint, densityGroup, help, theme);
   }
   private openMenu(control: HTMLButtonElement, items: Command[]): void {
     if (control.getAttribute('aria-expanded') === 'true') { this.closeMenu(); return; }
@@ -224,6 +309,23 @@ export class SqliteEditor {
   private retainMenuAnchor(control?: HTMLElement): void { this.menuAnchor = control?.dataset.menuAnchor; this.updateMenuAnchor(); }
   private updateMenuAnchor(): void {
     this.viewport.querySelectorAll<HTMLElement>('[data-menu-anchor]').forEach(control => control.setAttribute('aria-expanded', String(control.dataset.menuAnchor === this.menuAnchor)));
+    this.viewport.querySelectorAll<HTMLElement>('th[data-header-column]').forEach(th => {
+      const hasOpen = !!th.querySelector('[data-menu-anchor][aria-expanded="true"]');
+      th.classList.toggle('neat-has-menu-open', hasOpen);
+    });
+    this.viewport.querySelectorAll<HTMLElement>('.row-number[data-header-row]').forEach(cell => {
+      const hasOpen = !!cell.querySelector('[data-menu-anchor][aria-expanded="true"]');
+      cell.classList.toggle('neat-has-row-menu-open', hasOpen);
+    });
+  }
+  private applyDensity(density: RowDensity, persist = true): void {
+    this.preferences.density = density;
+    this.root.dataset.density = density;
+    this.root.style.setProperty('--row-height', `${DENSITY_ROW_HEIGHT[density]}px`);
+    this.toolbar.querySelectorAll<HTMLButtonElement>('.neat-density-switch > button[data-density-option]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.densityOption === density));
+    });
+    if (persist) this.persist();
   }
   /** Follow the VS Code theme class on body unless the user chose a theme; fall back to the system scheme. */
   private applyTheme(): void {
@@ -299,7 +401,12 @@ export class SqliteEditor {
     try { const result = await this.host.request({ type: 'page', query: this.query }); if (generation !== this.generation || table !== this.table) return; const next = result.page ?? { rows: [], hasMore: false, offset: 0 }; const selected = this.selection.snapshot(this.page.rows.length, this.columns.length); if (selected && (selected.columns.some(column => column >= this.columns.length) || selected.ranges.some(range => Array.from({ length: range.count }, (_, index) => range.start + index).some(row => !next.rows[row] || this.page.rows[row]?.key !== next.rows[row]?.key)))) this.selection.clear(); this.page = next;
       const cursor = this.pendingCursor; this.pendingCursor = undefined;
       if (cursor && next.rows.length) { this.selection.clear(); this.selection.start(cursor.row === 'first' ? 0 : next.rows.length - 1, Math.min(cursor.column, this.columns.length - 1)); }
-      this.renderContent(); if (cursor) this.revealCursor(); }
+      this.renderContent();
+      if (this.tab === 'data' && next.rows.length && !this.autoFittedTables.has(table.name)) {
+        this.autoFittedTables.add(table.name);
+        this.autoFitDefaultColumns();
+      }
+      if (cursor) this.revealCursor(); }
     finally {
       if (generation === this.generation) {
         this.loading = false; this.viewport.inert = false; this.viewport.setAttribute('aria-busy', 'false'); this.renderStatus();
@@ -319,59 +426,141 @@ export class SqliteEditor {
     // Resolve the display layout once per render instead of once per row or cell.
     const { columns, sources } = this.columnLayout; const pinned = new Set(this.view.pinned); const sorts = this.view.sort ?? [];
     const grid = element('table', 'data-grid'); grid.setAttribute('role', 'grid'); grid.setAttribute('aria-label', this.table.name); const head = element('thead'); const headings = element('tr');
-    const corner = element('th', 'row-number'); corner.dataset.tooltip = 'Click: select all loaded cells'; const all = button('#', () => { if (this.page.rows.length && this.columns.length) { this.selection.selectAll(); this.renderSelection(); } }); all.setAttribute('aria-label', this.t('Select all loaded cells')); corner.append(all); headings.append(corner);
+    const corner = element('th', 'row-number corner'); corner.dataset.tooltip = 'Click: table quick actions';
+    const all = button('#', () => this.cornerMenu(all)); all.setAttribute('aria-label', this.t('Table options')); all.setAttribute('aria-haspopup', 'menu');
+    all.dataset.menuAnchor = JSON.stringify([this.table.name, '__corner__']);
+    corner.append(all); headings.append(corner);
     for (const [columnIndex, column] of columns.entries()) {
       const th = element('th'); th.dataset.headerColumn = String(columnIndex); const width = this.width(column); th.style.width = th.style.minWidth = th.style.maxWidth = `${width}px`;
-      // Drop targets show which side of the column the dragged column will land on.
-      const updateDropTarget = (event: DragEvent) => {
-        if (this.draggedColumn === undefined) return; event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-        this.viewport.querySelectorAll('th.drop-target').forEach(target => { if (target !== th) target.classList.remove('drop-target', 'drop-before', 'drop-after'); });
-        const rect = th.getBoundingClientRect(); this.dropAfter = event.clientX > rect.left + rect.width / 2;
-        th.classList.add('drop-target'); th.classList.toggle('drop-before', !this.dropAfter); th.classList.toggle('drop-after', this.dropAfter);
-      };
-      th.ondragenter = updateDropTarget; th.ondragover = updateDropTarget;
-      th.ondragleave = event => { if (event.relatedTarget instanceof Node && th.contains(event.relatedTarget)) return; th.classList.remove('drop-target', 'drop-before', 'drop-after'); };
-      th.ondrop = event => {
-        event.preventDefault(); const source = this.draggedColumn; const after = this.dropAfter; this.endColumnDrag();
-        if (!source || source === column.name || !this.table!.columns.some(item => item.name === source)) return;
-        const order = this.columns.map(item => item.name).filter(name => name !== source); order.splice(order.indexOf(column.name) + (after ? 1 : 0), 0, source);
-        // Pinned columns stay grouped first, so the display order only changes within the current group.
-        this.view.order = order; this.selection.clear(); this.persist(); this.renderContent();
-      };
-      // Active tools remain visible; hovering or focusing the header reveals every tool.
       const sortIndex = sorts.findIndex(item => item.column === column.name); const sortKey = sorts[sortIndex]; const filtered = !!this.view.filters?.some(item => item.column === column.name);
-      const label = button('', () => {}, 'column-label'); label.setAttribute('aria-label', this.t('Select column {column}', { column: column.name })); label.title = `${column.name} · ${column.type || 'ANY'}${column.pk ? ' · PK' : ''}${column.generated ? ` · ${this.t('generated')}` : ''}`;
-      label.dataset.tooltip = 'Click: select column · Shift or Ctrl/Cmd: extend or add · Hover: show column tools';
-      const meta = element('span', 'column-meta'); if (column.pk) meta.append(element('span', 'column-pk', 'PK')); meta.append(element('span', 'column-type', column.type || 'ANY'));
-      label.append(element('span', 'column-name', column.name), meta);
-      label.onpointerdown = event => this.startAxis(event, 'columns', columnIndex); label.onpointerenter = () => { if (this.dragAxis === 'columns') { this.selection.extendAxis(columnIndex); this.scheduleSelection(); } }; label.onclick = event => { if (!event.detail) { this.selection.startAxis('columns', columnIndex, event.ctrlKey || event.metaKey, event.shiftKey); this.renderSelection(); } };
-      const sort = button('', () => void this.cycleSort(column.name), 'sort-button header-icon'); setIcon(sort, sortKey ? (sortKey.direction === 'ASC' ? 'ascending' : 'descending') : 'sort');
-      if (sortKey && sorts.length > 1) sort.append(element('span', 'sort-rank', String(sortIndex + 1)));
-      sort.title = this.t('Sort {column}', { column: column.name }); sort.dataset.tooltip = 'Click: add to sort, then ascending, descending, off · Right-click: all sort columns'; sort.setAttribute('aria-label', this.t('Sort {column}', { column: column.name }));
-      if (sortKey) { sort.classList.add('applied'); th.setAttribute('aria-sort', sortKey.direction === 'ASC' ? 'ascending' : 'descending'); }
-      const sortOptions = (event: MouseEvent | KeyboardEvent) => { event.preventDefault(); this.sortPanel(sort); }; sort.oncontextmenu = sortOptions; sort.onkeydown = event => { if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) sortOptions(event); };
-      const filter = button('', () => this.filterDialog(column.name, filter), 'column-filter-button header-icon'); setIcon(filter, 'filter'); filter.title = this.t('Filter {column}', { column: column.name }); filter.dataset.tooltip = 'Click: filter this column · Filters on different columns combine with AND'; filter.setAttribute('aria-label', this.t('Filter {column}', { column: column.name })); if (filtered) filter.classList.add('applied');
-      const drag = button('', () => {}, 'column-drag-handle header-icon'); setIcon(drag, 'move'); drag.draggable = true; drag.setAttribute('aria-label', this.t('Reorder column {column}', { column: column.name })); drag.title = this.t('Drag: reorder display columns'); drag.dataset.tooltip = 'Drag: reorder display columns · The column order in the database does not change'; drag.ondragstart = event => this.startColumnDrag(event, column, th, columnIndex); drag.ondragend = () => this.endColumnDrag();
-      const options = button('', () => this.columnMenu(column, options), 'column-options header-icon'); setIcon(options, 'more'); options.title = this.t('Column options {column}', { column: column.name }); options.dataset.tooltip = 'Click: sort, filter, pin, or hide this column'; options.setAttribute('aria-label', this.t('Column options {column}', { column: column.name })); options.setAttribute('aria-haspopup', 'menu');
-      const tools = element('div', 'column-tools'); tools.append(sort, filter, drag, options);
-      for (const [kind, control] of [['sort', sort], ['filter', filter], ['options', options]] as const) {
-        control.dataset.menuAnchor = JSON.stringify([this.table.name, column.name, kind]); control.setAttribute('aria-haspopup', kind === 'options' ? 'menu' : 'dialog');
+      const isPinned = pinned.has(column.name);
+      if (filtered) th.classList.add('filtered');
+      if (sortKey || filtered || isPinned) th.classList.add('neat-has-status');
+      if (sortKey) th.setAttribute('aria-sort', sortKey.direction === 'ASC' ? 'ascending' : 'descending');
+      if (isPinned) th.classList.add('pinned');
+
+      // Top row: flex-wrap flow (label -> sort -> filter) + compact pinned ⋮ button.
+      const topRow = element('div', 'neat-header-top');
+      const flow = element('div', 'neat-header-flow');
+
+      const labelWrap = element('div', 'neat-header-label-wrap');
+      const nameEl = element('span', 'column-name', column.name);
+      labelWrap.append(nameEl);
+
+      const sortWrap = element('div', 'neat-sort-wrap');
+      const sort = button('', () => {}, 'sort-button neat-sort-btn');
+      sort.onclick = event => {
+        event.stopPropagation();
+        if (event.shiftKey) void this.cycleSort(column.name);
+        else void this.cyclePrimarySort(column.name);
+      };
+      setIcon(sort, sortKey ? (sortKey.direction === 'ASC' ? 'arrowUp' : 'arrowDown') : 'sort');
+      if (sortKey) {
+        sort.classList.add('active');
+        if (sorts.length > 1) sort.append(element('span', 'neat-sort-order-badge', String(sortIndex + 1)));
       }
-      const content = element('div', 'column-heading'); content.append(label, tools); th.append(content);
+      sort.title = this.t('Sort {column}', { column: column.name });
+      sort.dataset.tooltip = 'Click: sort ascending/descending · Shift+Click: multi-column sort';
+      sort.setAttribute('aria-label', this.t('Sort {column}', { column: column.name }));
+      const sortOptions = (event: MouseEvent | KeyboardEvent) => { event.preventDefault(); event.stopPropagation(); this.sortPanel(sort); };
+      sort.oncontextmenu = sortOptions;
+      sort.onkeydown = event => { if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) sortOptions(event); };
+      sortWrap.append(sort);
+
+      const inlineIcons = element('div', 'neat-header-inline-icons');
+      const filter = button('', () => {}, 'column-filter-button');
+      filter.onclick = event => { event.stopPropagation(); this.filterDialog(column.name, filter); };
+      setIcon(filter, 'filter');
+      filter.title = this.t('Filter {column}', { column: column.name });
+      filter.dataset.tooltip = 'Click: filter this column · Filters on different columns combine with AND';
+      filter.setAttribute('aria-label', this.t('Filter {column}', { column: column.name }));
+      if (filtered) filter.classList.add('applied');
+      inlineIcons.append(filter);
+
+      flow.append(labelWrap, sortWrap, inlineIcons);
+
+      const moreWrap = element('div', 'neat-header-more-wrap');
+      const options = button('', () => {}, 'column-options neat-column-more-btn');
+      options.onclick = event => { event.stopPropagation(); this.columnMenu(column, options, columnIndex); };
+      setIcon(options, 'moreVertical');
+      const statusDot = element('span', 'neat-more-status-dot');
+      statusDot.setAttribute('aria-hidden', 'true');
+      options.append(statusDot);
+      options.title = this.t('Column options {column}', { column: column.name });
+      options.dataset.tooltip = 'Click: sort, filter, pin, or hide this column';
+      options.setAttribute('aria-label', this.t('Column options {column}', { column: column.name }));
+      options.setAttribute('aria-haspopup', 'menu');
+      moreWrap.append(options);
+
+      for (const [kind, control] of [['sort', sort], ['filter', filter], ['options', options]] as const) {
+        control.dataset.menuAnchor = JSON.stringify([this.table.name, column.name, kind]);
+        control.setAttribute('aria-haspopup', kind === 'options' ? 'menu' : 'dialog');
+      }
+
+      topRow.append(flow, moreWrap);
+
+      // Bottom row: SQLite column data type + PK badge.
+      const meta = element('span', 'column-meta');
+      if (column.pk) meta.append(element('span', 'column-pk', 'PK'));
+      meta.append(element('span', 'column-type', column.type || 'ANY'));
+
+      const content = element('div', 'column-heading');
+      content.title = `${column.name} · ${column.type || 'ANY'}${column.pk ? ' · PK' : ''}${column.generated ? ` · ${this.t('generated')}` : ''}`;
+      content.dataset.tooltip = 'Drag ≥5px to reorder column · Click to select column';
+      content.append(topRow, meta);
+
+      // Direct pointer interaction: drag ≥5px reorders display columns; short click selects the column.
+      content.onpointerdown = event => this.handleHeaderPointerDown(event, column, th, columnIndex);
+      th.append(content);
+
       const resize = element('div', 'column-resize'); resize.title = this.t('Drag: resize column · Double-click: fit content'); resize.dataset.tooltip = 'Drag: resize column · Double-click: fit content'; resize.setAttribute('aria-hidden', 'true');
       resize.onpointerdown = event => this.resizeColumn(event, column, th, resize); resize.ondblclick = event => { event.preventDefault(); event.stopPropagation(); this.fitColumns(columnIndex); }; th.append(resize);
-      if (pinned.has(column.name)) th.classList.add('pinned');
       headings.append(th);
     }
     head.append(headings); grid.append(head); const body = element('tbody');
+    const tableName = this.table.name;
+    const highlightRegex = buildHighlightRegex(this.searchPanel?.activeHighlight() ?? null);
     this.page.rows.forEach((row, rowIndex) => {
       const tr = element('tr'); if (row.deleted) tr.classList.add('deleted'); if (row.inserted) tr.classList.add('inserted');
       const number = this.page.offset + rowIndex + 1;
-      const rowNumber = element('th', 'row-number'); rowNumber.dataset.headerRow = String(rowIndex); const rowButton = button(String(number), () => {}); rowButton.dataset.tooltip = 'Click: select record · Drag: select records · Shift or Ctrl/Cmd: extend or add'; rowButton.onpointerdown = event => this.startAxis(event, 'rows', rowIndex); rowButton.onpointerenter = () => { if (this.dragAxis === 'rows') { this.selection.extendAxis(rowIndex); this.scheduleSelection(); } }; rowButton.onclick = event => { if (!event.detail) { this.selection.startAxis('rows', rowIndex, event.ctrlKey || event.metaKey, event.shiftKey); this.renderSelection(); } }; rowButton.oncontextmenu = event => { event.preventDefault(); event.stopPropagation(); this.rowMenu(rowIndex, event.clientX, event.clientY, rowButton); }; rowButton.onkeydown = event => { if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) { event.preventDefault(); event.stopPropagation(); const rect = rowButton.getBoundingClientRect(); this.rowMenu(rowIndex, rect.left, rect.bottom, rowButton); } }; rowButton.setAttribute('aria-label', this.t('Record {number}', { number })); rowNumber.append(rowButton); tr.append(rowNumber);
+      const rowNumber = element('th', 'row-number'); rowNumber.dataset.headerRow = String(rowIndex);
+      rowNumber.dataset.tooltip = 'Click: select record · Drag: select records · Shift or Ctrl/Cmd: extend or add';
+      const rowNumText = element('span', 'neat-row-num-text', String(number));
+      rowNumber.setAttribute('aria-label', this.t('Record {number}', { number }));
+      rowNumber.onpointerdown = event => {
+        if ((event.target as Element | null)?.closest('.neat-row-more-btn')) return;
+        this.startAxis(event, 'rows', rowIndex);
+      };
+      rowNumber.onpointerenter = () => { if (this.dragAxis === 'rows') { this.selection.extendAxis(rowIndex); this.scheduleSelection(); } };
+      rowNumber.oncontextmenu = event => { event.preventDefault(); event.stopPropagation(); this.rowMenu(rowIndex, event.clientX, event.clientY, rowMore); };
+      const rowMore = button('', () => {}, 'neat-row-more-btn');
+      rowMore.onclick = event => {
+        event.stopPropagation();
+        const rect = rowMore.getBoundingClientRect();
+        this.rowMenu(rowIndex, rect.right, rect.bottom, rowMore);
+      };
+      setIcon(rowMore, 'moreVertical');
+      rowMore.dataset.menuAnchor = JSON.stringify([tableName, '__row__', rowIndex]);
+      rowMore.setAttribute('aria-label', this.t('Row options {number}', { number }));
+      rowMore.setAttribute('aria-haspopup', 'menu');
+      rowMore.onpointerdown = event => event.stopPropagation();
+      rowMore.onkeydown = event => {
+        if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) {
+          event.preventDefault(); event.stopPropagation();
+          const rect = rowMore.getBoundingClientRect();
+          this.rowMenu(rowIndex, rect.left, rect.bottom, rowMore);
+        }
+      };
+      rowNumber.append(rowNumText, rowMore);
+      tr.append(rowNumber);
       const cells: HTMLTableCellElement[] = [];
       columns.forEach((column, columnIndex) => {
-        const value = row.values[sources[columnIndex]!]!; const cell = element('td'); renderCellText(cell, this.display(value)); cell.dataset.row = String(rowIndex); cell.dataset.column = String(columnIndex); cell.setAttribute('role', 'gridcell'); cell.setAttribute('aria-colindex', String(columnIndex + 1)); cell.setAttribute('aria-rowindex', String(rowIndex + 1)); cell.title = `${column.name} · ${value.type}${value.type === 'blob' ? ` · ${this.t('{count} bytes', { count: Math.floor(value.value.length / 2).toLocaleString() })}` : ''}`;
-        if (value.type === 'null' || value.type === 'blob') cell.classList.add('special-value'); if (row.modified || row.inserted) cell.classList.add('modified');
+        const value = row.values[sources[columnIndex]!]!; const cell = element('td');
+        const isPulseCell = !!(this.pulseTarget && this.pulseTarget.table === tableName && this.pulseTarget.rowKey === row.key && this.pulseTarget.column === column.name);
+        const isSpecial = value.type === 'null' || value.type === 'blob';
+        renderCellWithHighlight(cell, this.display(value), isSpecial ? null : highlightRegex, isPulseCell);
+        cell.dataset.row = String(rowIndex); cell.dataset.column = String(columnIndex); cell.setAttribute('role', 'gridcell'); cell.setAttribute('aria-colindex', String(columnIndex + 1)); cell.setAttribute('aria-rowindex', String(rowIndex + 1)); cell.title = `${column.name} · ${value.type}${value.type === 'blob' ? ` · ${this.t('{count} bytes', { count: Math.floor(value.value.length / 2).toLocaleString() })}` : ''}`;
+        if (isSpecial) cell.classList.add('special-value'); if (row.modified || row.inserted) cell.classList.add('modified');
         if (pinned.has(column.name)) cell.classList.add('pinned');
         cells.push(cell); tr.append(cell);
       }); this.cells.push(cells); body.append(tr);
@@ -390,29 +579,139 @@ export class SqliteEditor {
     if (!this.table.editable || this.status.readOnly) this.viewport.append(element('p', 'read-only-note', this.t('Read-only: {reason}', { reason: this.t(this.table.reason ?? 'Read-only database') })));
     this.viewport.scrollTop = this.view.scrollTop; this.viewport.scrollLeft = this.view.scrollLeft; this.renderSelection();
   }
-  /** Start a display-only column move with a ghost of the header and visible cells, like Neat CSV. */
-  private startColumnDrag(event: DragEvent, column: Column, heading: HTMLTableCellElement, index: number): void {
-    this.dragAxis = undefined; this.dragging = false; this.closeMenu(); this.draggedColumn = column.name;
-    if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', column.name); }
-    this.dragImage?.remove();
-    const viewport = this.viewport.getBoundingClientRect(); const headingRect = heading.getBoundingClientRect(); const width = headingRect.width;
-    const image = element('div', 'column-drag-image'); image.style.width = `${width}px`; image.style.height = `${Math.max(headingRect.height, viewport.bottom - headingRect.top)}px`;
-    const header = heading.cloneNode(true) as HTMLElement; header.querySelector('.column-resize')?.remove(); header.classList.remove('pinned', 'axis-selected', 'drop-target', 'drop-before', 'drop-after'); header.removeAttribute('data-header-column'); header.setAttribute('aria-hidden', 'true'); image.setAttribute('aria-hidden', 'true');
-    Object.assign(header.style, { position: 'absolute', left: '0', top: '0', width: `${width}px`, height: `${headingRect.height}px` }); image.append(header);
-    for (const row of this.cells) {
-      const cell = row[index]; if (!cell) continue; const rect = cell.getBoundingClientRect();
-      if (rect.bottom <= headingRect.bottom || rect.top >= viewport.bottom) continue;
-      const copy = cell.cloneNode(true) as HTMLElement; copy.classList.remove('pinned', 'selected', 'selection-top', 'selection-bottom', 'selection-left', 'selection-right'); copy.removeAttribute('data-row'); copy.removeAttribute('data-column');
-      Object.assign(copy.style, { position: 'absolute', left: '0', top: `${rect.top - headingRect.top}px`, width: `${width}px`, height: `${rect.height}px` }); image.append(copy);
-    }
-    this.root.append(image); this.dragImage = image;
-    event.dataTransfer?.setDragImage(image, Math.min(width - 1, Math.max(0, event.clientX - headingRect.left)), Math.max(0, event.clientY - headingRect.top));
-    // The source column stays in place, dimmed, until the drop decides its new position.
-    requestAnimationFrame(() => { if (this.draggedColumn !== column.name) return; heading.classList.add('dragging'); for (const row of this.cells) row[index]?.classList.add('column-dragging'); });
+  /** Direct header pointer gesture: drag ≥5px to reorder display columns; click selects entire column. */
+  private handleHeaderPointerDown(event: PointerEvent, column: Column, heading: HTMLTableCellElement, columnIndex: number): void {
+    if (event.button !== 0) return;
+    const target = event.target as Element | null;
+    if (target?.closest('button, .column-resize')) return;
+    event.preventDefault();
+    this.dragAxis = undefined;
+    this.dragging = false;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const ctrlOrMeta = event.ctrlKey || event.metaKey;
+    const shift = event.shiftKey;
+    let moved = false;
+    let targetColumnName: string | undefined;
+    let dropAfter = false;
+    let grabOffsetX = 0;
+    let grabOffsetY = 0;
+
+    const cleanupDropHighlights = () => {
+      this.viewport.querySelectorAll('th.drop-target').forEach(node => node.classList.remove('drop-target', 'drop-before', 'drop-after'));
+    };
+
+    const onMove = (move: PointerEvent) => {
+      if (!moved) {
+        if (Math.hypot(move.clientX - startX, move.clientY - startY) < 5) return;
+        moved = true;
+        this.closeMenu();
+        this.draggedColumn = column.name;
+        const viewportRect = this.viewport.getBoundingClientRect();
+        const headingRect = heading.getBoundingClientRect();
+        const width = headingRect.width;
+        grabOffsetX = Math.min(Math.max(0, width - 1), Math.max(0, startX - headingRect.left));
+        grabOffsetY = Math.min(Math.max(0, headingRect.height - 1), Math.max(0, startY - headingRect.top));
+
+        // Build column preview ghost before dimming the source column so styles stay clean.
+        this.dragImage?.remove();
+        const ghost = element('div', 'neat-column-drag-ghost');
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.style.width = `${width}px`;
+
+        const headerClone = heading.cloneNode(true) as HTMLElement;
+        headerClone.querySelector('.column-resize')?.remove();
+        headerClone.classList.remove('pinned', 'axis-selected', 'drop-target', 'drop-before', 'drop-after', 'dragging', 'neat-col-dragging');
+        headerClone.removeAttribute('data-header-column');
+        headerClone.setAttribute('aria-hidden', 'true');
+        headerClone.style.width = `${width}px`;
+        headerClone.style.height = `${headingRect.height}px`;
+        headerClone.style.left = '';
+        headerClone.style.top = '';
+        ghost.append(headerClone);
+
+        const maxPreviewRows = 6;
+        let previewCount = 0;
+        for (const row of this.cells) {
+          if (previewCount >= maxPreviewRows) break;
+          const cell = row[columnIndex];
+          if (!cell) continue;
+          const rect = cell.getBoundingClientRect();
+          if (rect.bottom <= headingRect.bottom || rect.top >= viewportRect.bottom) continue;
+          const copy = cell.cloneNode(true) as HTMLElement;
+          copy.classList.remove('pinned', 'selected', 'selection-top', 'selection-bottom', 'selection-left', 'selection-right', 'column-dragging', 'neat-col-dragging');
+          copy.removeAttribute('data-row');
+          copy.removeAttribute('data-column');
+          copy.setAttribute('aria-hidden', 'true');
+          copy.style.width = `${width}px`;
+          copy.style.height = `${rect.height}px`;
+          copy.style.left = '';
+          copy.style.top = '';
+          ghost.append(copy);
+          previewCount++;
+        }
+
+        document.body.append(ghost);
+        this.dragImage = ghost;
+
+        // Dim the source header and its cells in place while dragging.
+        heading.classList.add('dragging', 'neat-col-dragging');
+        for (const row of this.cells) {
+          const cell = row[columnIndex];
+          if (cell) cell.classList.add('column-dragging', 'neat-col-dragging');
+        }
+      }
+      if (this.dragImage) {
+        this.dragImage.style.left = `${move.clientX - grabOffsetX}px`;
+        this.dragImage.style.top = `${move.clientY - grabOffsetY}px`;
+      }
+      const el = document.elementFromPoint(move.clientX, move.clientY)?.closest<HTMLTableCellElement>('th[data-header-column]');
+      cleanupDropHighlights();
+      if (el && this.viewport.contains(el)) {
+        const idx = Number(el.dataset.headerColumn);
+        const targetCol = this.columns[idx];
+        if (targetCol && targetCol.name !== column.name) {
+          const rect = el.getBoundingClientRect();
+          dropAfter = move.clientX > rect.left + rect.width / 2;
+          targetColumnName = targetCol.name;
+          el.classList.add('drop-target');
+          el.classList.toggle('drop-before', !dropAfter);
+          el.classList.toggle('drop-after', dropAfter);
+          return;
+        }
+      }
+      targetColumnName = undefined;
+    };
+
+    const onFinish = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onFinish);
+      window.removeEventListener('pointercancel', onFinish);
+      const source = this.draggedColumn;
+      this.endColumnDrag();
+      if (moved) {
+        if (source && targetColumnName && targetColumnName !== source && this.table?.columns.some(item => item.name === source)) {
+          const order = this.columns.map(item => item.name).filter(name => name !== source);
+          order.splice(order.indexOf(targetColumnName) + (dropAfter ? 1 : 0), 0, source);
+          this.view.order = order;
+          this.selection.clear();
+          this.persist();
+          this.renderContent();
+        }
+        return;
+      }
+      this.selection.startAxis('columns', columnIndex, ctrlOrMeta, shift);
+      this.viewport.focus({ preventScroll: true });
+      this.renderSelection();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onFinish);
+    window.addEventListener('pointercancel', onFinish);
   }
   private endColumnDrag(): void {
     this.draggedColumn = undefined; this.dropAfter = false; this.dragImage?.remove(); this.dragImage = undefined;
-    this.viewport.querySelectorAll('.dragging, .drop-target, .column-dragging').forEach(node => node.classList.remove('dragging', 'drop-target', 'drop-before', 'drop-after', 'column-dragging'));
+    this.viewport.querySelectorAll('.dragging, .drop-target, .column-dragging, .neat-col-dragging').forEach(node => node.classList.remove('dragging', 'drop-target', 'drop-before', 'drop-after', 'column-dragging', 'neat-col-dragging'));
   }
   /** Apply column widths and sticky offsets in place, so resizing does not rebuild the grid. */
   private updateColumnGeometry(): void {
@@ -446,20 +745,43 @@ export class SqliteEditor {
     else this.fitColumn(columns[index]!, index);
     this.persist();
   }
+  private fitAllColumns(): void {
+    this.columns.forEach((column, columnIndex) => this.fitColumn(column, columnIndex));
+    this.persist();
+  }
+  /** Auto-fit columns that have no saved manual width right after a table's first page loads. */
+  private autoFitDefaultColumns(): void {
+    let changed = false;
+    this.columns.forEach((column, columnIndex) => {
+      if (this.view.widths[column.name] !== undefined) return;
+      if (this.fitColumn(column, columnIndex, false, AUTO_FIT_MAX_WIDTH, false)) changed = true;
+    });
+    if (changed) this.updateColumnGeometry();
+  }
   /** Fit a column to its header and the loaded page values, measured with the grid font. */
-  private fitColumn(column: Column, index: number): void {
-    const heading = this.viewport.querySelector<HTMLTableCellElement>(`th[data-header-column="${index}"]`); const context = this.measureContext(); if (!heading || !context) return;
+  private fitColumn(column: Column, index: number, persist = true, maxWidth = MAX_COLUMN_WIDTH, updateGeometry = true): boolean {
+    const heading = this.viewport.querySelector<HTMLTableCellElement>(`th[data-header-column="${index}"]`); const context = this.measureContext(); if (!heading || !context) return false;
     const source = this.columnLayout.sources[index]!; context.font = getComputedStyle(this.cells[0]?.[index] ?? heading).font; let width = 0;
     for (const row of this.page.rows) width = Math.max(width, context.measureText(singleLineText(this.display(row.values[source]!)).slice(0, 1000)).width);
     // Tools only appear on hover, so the header needs room for the name and its type line only.
-    this.setColumnWidth(column, heading, Math.max(width + 18, this.headerWidth(column)));
+    const measured = Math.max(width + 18, this.headerWidth(column));
+    const next = Math.round(Math.max(MIN_COLUMN_WIDTH, Math.min(maxWidth, measured)));
+    if (persist) {
+      this.view.widths[column.name] = next;
+    } else {
+      const key = `${this.table?.name ?? ''}\u0000${column.name}`;
+      this.defaultWidths.set(key, next);
+    }
+    heading.style.width = heading.style.minWidth = heading.style.maxWidth = `${next}px`;
+    if (updateGeometry) this.updateColumnGeometry();
+    return true;
   }
   private measureContext(): CanvasRenderingContext2D | null { this.measurer ??= document.createElement('canvas').getContext('2d'); return this.measurer; }
   private headerWidth(column: Column): number {
     const context = this.measureContext(); if (!context) return 160; const font = getComputedStyle(document.body).fontFamily;
     context.font = `600 12px ${font}`; const name = context.measureText(column.name).width;
     context.font = `10px ${font}`; const meta = context.measureText(`${column.pk ? 'PK ' : ''}${column.type || 'ANY'} ↑16`).width;
-    return Math.max(name, meta) + 24;
+    return Math.max(name + 76, meta + 24);
   }
   private display(value: Value): string { return value.type === 'null' ? 'NULL' : value.type === 'blob' ? `BLOB · ${Math.floor(value.value.length / 2).toLocaleString()} B` : value.value; }
   private renderStructure(): void {
@@ -529,17 +851,38 @@ export class SqliteEditor {
   private renderSelection(): void {
     if (this.selectionFrame) { cancelAnimationFrame(this.selectionFrame); this.selectionFrame = 0; }
     const rowCount = this.page.rows.length; const columnCount = this.columns.length;
-    // Evaluate membership once per cell, then derive outer edges and full row/column headers from the matrix.
+    // Evaluate membership once per cell, then derive outer edges and row/column header highlights:
+    // - Cell/block selection highlights BOTH corresponding row numbers and column headers.
+    // - Full row selection highlights ONLY row numbers.
+    // - Full column selection highlights ONLY column headers.
     const matrix = this.cells.map((cells, row) => cells.map((_, column) => row < rowCount && column < columnCount && this.selection.contains(row, column)));
     const at = (row: number, column: number) => matrix[row]?.[column] ?? false;
-    const fullRows = matrix.map(row => row.length > 0 && row.every(Boolean)); const fullColumns = Array.from({ length: columnCount }, (_, column) => matrix.length > 0 && matrix.every(row => row[column]));
+    const fullRows = matrix.map(row => row.length > 0 && row.every(Boolean));
+    const fullColumns = Array.from({ length: columnCount }, (_, column) => matrix.length > 0 && matrix.every(row => row[column]));
+    const rowsWithSelection = matrix.map(row => row.some(Boolean));
+    const colsWithSelection = Array.from({ length: columnCount }, (_, column) => matrix.some(row => row[column]));
+    const hasFullRow = fullRows.some(Boolean);
+    const hasFullCol = fullColumns.some(Boolean);
+    const allSelected = rowCount > 0 && columnCount > 0 && fullRows.every(Boolean);
+    const highlightRow = (row: number): boolean => {
+      if (allSelected) return true;
+      if (hasFullRow && !hasFullCol) return fullRows[row] ?? false;
+      if (hasFullCol && !hasFullRow) return false;
+      return rowsWithSelection[row] ?? false;
+    };
+    const highlightCol = (col: number): boolean => {
+      if (allSelected) return true;
+      if (hasFullCol && !hasFullRow) return fullColumns[col] ?? false;
+      if (hasFullRow && !hasFullCol) return false;
+      return colsWithSelection[col] ?? false;
+    };
     this.cells.forEach((cells, row) => cells.forEach((cell, column) => {
       const selected = at(row, column); cell.classList.toggle('selected', selected); cell.setAttribute('aria-selected', String(selected));
       cell.classList.toggle('selection-top', selected && !at(row - 1, column)); cell.classList.toggle('selection-bottom', selected && !at(row + 1, column));
       cell.classList.toggle('selection-left', selected && !at(row, column - 1)); cell.classList.toggle('selection-right', selected && !at(row, column + 1));
     }));
-    this.viewport.querySelectorAll<HTMLElement>('[data-header-row]').forEach(cell => cell.classList.toggle('axis-selected', fullRows[Number(cell.dataset.headerRow)] ?? false));
-    this.viewport.querySelectorAll<HTMLElement>('[data-header-column]').forEach(cell => cell.classList.toggle('axis-selected', fullColumns[Number(cell.dataset.headerColumn)] ?? false));
+    this.viewport.querySelectorAll<HTMLElement>('[data-header-row]').forEach(cell => cell.classList.toggle('axis-selected', highlightRow(Number(cell.dataset.headerRow))));
+    this.viewport.querySelectorAll<HTMLElement>('[data-header-column]').forEach(cell => cell.classList.toggle('axis-selected', highlightCol(Number(cell.dataset.headerColumn))));
     this.renderStatus();
     // Selecting cells while search is open redefines its Selection scope, once a drag settles.
     if (this.searchPanel?.open && !this.locating && !this.loading && !this.dragging && !this.dragAxis) this.searchPanel.updateSelection(this.searchSelection());
@@ -623,11 +966,17 @@ export class SqliteEditor {
     (panel.root.querySelector('select') as HTMLElement)?.focus();
   }
   private changeQuery(change: Partial<Pick<ViewState, 'sort' | 'filters'>>): Promise<void> { return this.perform(async () => { const view = this.view; const revision = (this.queryVersions.get(view) ?? 0) + 1; this.queryVersions.set(view, revision); const old = { sort: view.sort, filters: view.filters, offset: view.offset }; Object.assign(view, change, { offset: 0 }); this.selection.clear(); try { await this.loadPage(); if (this.queryVersions.get(view) === revision) { this.persist(); this.renderContext(); } } catch (error) { if (this.queryVersions.get(view) === revision) Object.assign(view, old); throw error; } }); }
-  /** Header click: add the column as the last sort key, then switch to descending, then remove it. */
+  /** Shift+click header sort arrow: append or cycle column inside multi-column sort. */
   private cycleSort(name: string): Promise<void> {
     const sorts = this.view.sort ?? []; const index = sorts.findIndex(item => item.column === name);
     const next: SortKey[] = index < 0 ? [...sorts, { column: name, direction: 'ASC' }] : sorts[index]!.direction === 'ASC' ? sorts.map((item, position) => position === index ? { ...item, direction: 'DESC' } : item) : sorts.filter((_, position) => position !== index);
     return this.changeQuery({ sort: next.length ? next : undefined });
+  }
+  /** Normal click header sort arrow: cycle single-column sort (ASC -> DESC -> off). */
+  private cyclePrimarySort(name: string): Promise<void> {
+    const sorts = this.view.sort ?? []; const current = sorts.length === 1 && sorts[0]!.column === name ? sorts[0] : undefined;
+    const next: SortKey[] | undefined = !current ? [{ column: name, direction: 'ASC' }] : current.direction === 'ASC' ? [{ column: name, direction: 'DESC' }] : undefined;
+    return this.changeQuery({ sort: next });
   }
   private sortSql(sorts: SortKey[]): string {
     const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
@@ -674,26 +1023,66 @@ export class SqliteEditor {
     panel.onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.closeMenu(); (anchor ?? this.viewport).focus({ preventScroll: true }); } };
     panel.querySelector<HTMLElement>('.sort-direction, select')?.focus();
   }
-  private columnMenu(column: Column, control: HTMLButtonElement): void {
+  private cornerMenu(control: HTMLButtonElement): void {
+    const rect = control.getBoundingClientRect();
+    this.floatingMenu(rect.left, rect.bottom, [
+      ['Select all on this page', () => { if (this.page.rows.length && this.columns.length) { this.selection.selectAll(); this.renderSelection(); } }, undefined, this.page.rows.length > 0 && this.columns.length > 0],
+      ['Auto-fit all columns', () => this.fitAllColumns(), undefined, this.columns.length > 0],
+      ['Unpin all columns', () => { this.view.pinned = []; this.selection.clear(); this.persist(); this.renderContent(); }, undefined, this.view.pinned.length > 0],
+      ['Show all hidden columns', () => { this.view.hidden = []; this.selection.clear(); this.persist(); this.renderContent(); }, undefined, this.view.hidden.length > 0]
+    ], control);
+    this.activeMenu?.classList.add('neat-corner-menu');
+  }
+  private columnMenu(column: Column, control: HTMLButtonElement, columnIndex?: number): void {
     const sorts = this.view.sort ?? []; const current = sorts.find(item => item.column === column.name);
     const filtered = !!this.view.filters?.some(item => item.column === column.name); const schemaEditable = this.editable && this.table?.kind === 'table';
-    const setSort = (direction?: SortKey['direction']) => {
-      const next = direction ? current ? sorts.map(item => item.column === column.name ? { ...item, direction } : item) : [...sorts, { column: column.name, direction }] : sorts.filter(item => item.column !== column.name);
+    const idx = columnIndex ?? this.columns.findIndex(item => item.name === column.name);
+    const isPinned = this.view.pinned.includes(column.name);
+    const setSort = (direction?: SortKey['direction'], append = false) => {
+      const next = direction
+        ? append
+          ? [...sorts.filter(item => item.column !== column.name), { column: column.name, direction }]
+          : [{ column: column.name, direction }]
+        : sorts.filter(item => item.column !== column.name);
       void this.changeQuery({ sort: next.length ? next : undefined });
     };
-    const rect = control.getBoundingClientRect(); this.floatingMenu(rect.left, rect.bottom, [
-      ['Ascending', () => setSort('ASC'), current?.direction === 'ASC' ? '✓' : undefined],
-      ['Descending', () => setSort('DESC'), current?.direction === 'DESC' ? '✓' : undefined],
-      ['Remove sorting', () => setSort(), undefined, !!current],
+    const moveDisplay = (offset: number) => {
+      const order = this.columns.map(item => item.name);
+      const pos = order.indexOf(column.name);
+      const target = pos + offset;
+      if (pos < 0 || target < 0 || target >= order.length) return;
+      [order[pos], order[target]] = [order[target]!, order[pos]!];
+      this.view.order = order;
+      this.selection.clear();
+      this.persist();
+      this.renderContent();
+    };
+    const items: Command[] = [
+      ['Sort ascending', () => setSort('ASC', current ? true : false), current?.direction === 'ASC' ? '✓' : undefined],
+      ['Sort descending', () => setSort('DESC', current ? true : false), current?.direction === 'DESC' ? '✓' : undefined],
+    ];
+    if (sorts.length > 0 && !current) {
+      items.push(['Add to multi-column sort', () => setSort('ASC', true)]);
+    }
+    if (current) {
+      items.push(['Clear sort for this column', () => setSort()]);
+    }
+    items.push(
       ['Sort order…', () => this.sortPanel(control)],
-      ['Filter…', () => this.filterDialog(column.name, control), filtered ? '✓' : undefined],
+      ['Filter this column', () => this.filterDialog(column.name, control), filtered ? '✓' : undefined],
       ['Clear filter', () => void this.changeQuery({ filters: this.view.filters?.filter(item => item.column !== column.name) }), undefined, filtered],
-      [this.view.pinned.includes(column.name) ? 'Unpin column' : 'Pin column', () => { this.view.pinned = this.view.pinned.includes(column.name) ? this.view.pinned.filter(name => name !== column.name) : [...this.view.pinned, column.name]; this.selection.clear(); this.persist(); this.renderContent(); }],
+      [isPinned ? 'Unpin column' : 'Pin to left', () => { this.view.pinned = isPinned ? this.view.pinned.filter(name => name !== column.name) : [...this.view.pinned, column.name]; this.selection.clear(); this.persist(); this.renderContent(); }],
+      ['Auto-fit this column', () => { if (idx >= 0) { this.fitColumn(column, idx); this.persist(); } }, undefined, idx >= 0],
+      ['Move left', () => moveDisplay(-1), undefined, idx > 0],
+      ['Move right', () => moveDisplay(1), undefined, idx >= 0 && idx < this.columns.length - 1],
       ['Rename column…', () => this.databaseTools().column('rename', column), undefined, schemaEditable],
       ['Add column…', () => this.databaseTools().column('add'), undefined, schemaEditable],
       ['Delete column…', () => this.databaseTools().column('delete', column), undefined, schemaEditable],
-      ['Hide column', () => { if (this.columns.length < 2) return; this.view.hidden.push(column.name); this.selection.clear(); this.persist(); this.renderContent(); }, undefined, this.columns.length > 1]
-    ], control);
+      ['Hide this column', () => { if (this.columns.length < 2) return; this.view.hidden.push(column.name); this.selection.clear(); this.persist(); this.renderContent(); }, undefined, this.columns.length > 1],
+      ['Select entire column', () => { if (idx >= 0) { this.selection.startAxis('columns', idx, false, false); this.viewport.focus({ preventScroll: true }); this.renderSelection(); } }, undefined, idx >= 0 && this.page.rows.length > 0]
+    );
+    const rect = control.getBoundingClientRect(); this.floatingMenu(rect.left, rect.bottom, items, control);
+    this.activeMenu?.classList.add('neat-column-menu');
   }
   private rowMenu(row: number, x: number, y: number, opener: HTMLButtonElement): void {
     const selected = this.selection.snapshot(this.page.rows.length, this.columns.length);
@@ -734,7 +1123,7 @@ export class SqliteEditor {
     if (fromMenu) [...this.menuOpeners.keys()].find(control => control.textContent === this.t('Edit'))?.focus();
     if (this.table) this.searchOrigin = { table: this.table.name, view: structuredClone(this.view) };
     this.preferences.search ??= {};
-    this.searchPanel ??= new SearchPanel(this.host, this.locale, this.preferences.search, () => this.persist(), (token, hit) => this.locateSearch(token, hit), () => this.loadPage(), () => this.restoreSearchOrigin(), () => { if (this.tab === 'sql') this.sqlWorkspace?.focus(); else this.viewport.focus({ preventScroll: true }); });
+    this.searchPanel ??= new SearchPanel(this.host, this.locale, this.preferences.search, () => this.persist(), (token, hit, pulse) => this.locateSearch(token, hit, pulse), () => this.loadPage(), () => this.restoreSearchOrigin(), () => { if (this.tab === 'sql') this.sqlWorkspace?.focus(); else this.viewport.focus({ preventScroll: true }); }, () => this.refreshSearchHighlights());
     if (this.tab === 'sql') { this.renderContent(); const sql = this.sqlWorkspace!.searchTarget(); const panel = this.searchPanel; this.sqlWorkspace!.onUpdate = update => { if (!panel.open) return; const change = sql.observe(update); if (change) panel.sqlChanged(change); }; panel.show(mode, { sql }); return; }
     this.searchPanel.show(mode, { table: this.table!, ...this.searchSelection() });
   }
@@ -744,16 +1133,48 @@ export class SqliteEditor {
     try { return { selection: { type: 'selection', snapshot: this.page.snapshot, cells: this.points().map(point => ({ key: this.page.rows[point.row]!.key, column: this.columns[point.column]!.name })) } }; }
     catch { return { selectionError: this.t('Selection exceeds 10,000 cells. Select fewer cells to search the selection.') }; }
   }
-  private async locateSearch(token: string, hit: SearchHit): Promise<(() => DOMRect | undefined) | undefined> {
+  private async locateSearch(token: string, hit: SearchHit, pulse = true): Promise<(() => DOMRect | undefined) | undefined> {
     const origin = this.searchOrigin; const tableBefore = this.table; const located = (await this.host.request({ type: 'searchLocate', token, key: hit.key, column: hit.column, limit: this.pageSize })).located;
     if (!this.searchPanel?.open || this.searchOrigin !== origin || this.table !== tableBefore) return undefined;
     if (!located) throw new Error(this.t('The search result is unavailable. Search again.'));
     const table = this.tables.find(table => table.name === located.query.table); if (!table) throw new Error(this.t('The selected table is unavailable.'));
     this.table = table; this.preferences.table = table.name; this.tab = 'data'; this.view.offset = located.query.offset; this.view.pageSize = located.query.limit; this.view.sort = located.query.sort; this.view.filters = located.query.filters;
     let column = -1; this.locating = true; try {
-    this.view.hidden = this.view.hidden.filter(column => column !== located.column); this.page = located.page; this.columnCache = undefined; this.selection.clear(); column = this.columns.findIndex(column => column.name === located.column); if (column < 0 || !this.page.rows[located.row]) throw new Error(this.t('The search result is unavailable. Search again.')); this.selection.start(located.row, column); this.view.scrollTop = 0; this.persist(); this.renderShell(); this.renderContent(); this.revealCursor();
+    this.view.hidden = this.view.hidden.filter(column => column !== located.column); this.page = located.page; this.columnCache = undefined; this.selection.clear(); column = this.columns.findIndex(column => column.name === located.column); if (column < 0 || !this.page.rows[located.row]) throw new Error(this.t('The search result is unavailable. Search again.')); this.selection.start(located.row, column); this.view.scrollTop = 0; if (pulse) this.scheduleSearchPulse(table.name, this.page.rows[located.row]!.key, located.column); this.persist(); this.renderShell(); this.renderContent(); this.revealCursor();
     } finally { this.locating = false; }
     return () => this.cells[located.row]?.[column]?.getBoundingClientRect();
+  }
+  private refreshSearchHighlights(): void {
+    if (this.tab !== 'data' || !this.table || !this.cells.length) return;
+    const highlightRegex = buildHighlightRegex(this.searchPanel?.activeHighlight() ?? null);
+    const tableName = this.table.name;
+    const { columns, sources } = this.columnLayout;
+    for (let rowIndex = 0; rowIndex < this.page.rows.length; rowIndex++) {
+      const row = this.page.rows[rowIndex]!;
+      const rowCells = this.cells[rowIndex];
+      if (!rowCells) continue;
+      for (let columnIndex = 0; columnIndex < columns.length; columnIndex++) {
+        const cell = rowCells[columnIndex];
+        if (!cell) continue;
+        const column = columns[columnIndex]!;
+        const value = row.values[sources[columnIndex]!]!;
+        const isSpecial = value.type === 'null' || value.type === 'blob';
+        const isPulseCell = !!(this.pulseTarget && this.pulseTarget.table === tableName && this.pulseTarget.rowKey === row.key && this.pulseTarget.column === column.name);
+        renderCellWithHighlight(cell, this.display(value), isSpecial ? null : highlightRegex, isPulseCell);
+      }
+    }
+  }
+  private scheduleSearchPulse(table: string, rowKey: string, column: string): void {
+    clearTimeout(this.pulseTimer);
+    const target = { table, rowKey, column };
+    this.pulseTarget = target;
+    this.pulseTimer = setTimeout(() => {
+      if (this.pulseTarget === target) {
+        this.pulseTarget = undefined;
+        this.viewport.querySelectorAll('.neat-search-pulse').forEach(node => node.classList.remove('neat-search-pulse'));
+      }
+      this.pulseTimer = undefined;
+    }, 650);
   }
   private async restoreSearchOrigin(): Promise<void> {
     const origin = this.searchOrigin; if (!origin) return; const table = this.tables.find(table => table.name === origin.table); if (!table) throw new Error(this.t('The selected table is unavailable.'));

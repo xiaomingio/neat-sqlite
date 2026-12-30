@@ -40,7 +40,7 @@ export class EditorFixture {
     });
     await page.route('http://editor.test/**', async route => {
       const url = new URL(route.request().url());
-      if (url.pathname === '/grid.js' || url.pathname === '/style.css') await route.fulfill({ contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: await readFile(join(process.cwd(), 'dist', url.pathname.slice(1))) });
+      if (url.pathname === '/grid.js' || url.pathname === '/style.css') await route.fulfill({ contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: await readFile(join(process.cwd(), 'build', 'vscode', 'dist', url.pathname.slice(1))) });
       else await route.fulfill({ contentType: 'text/html', body: `<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="csp-nonce" content="test"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'nonce-test'; style-src 'self' 'nonce-test';"><link rel="stylesheet" href="/style.css"></head><body><div id="app"></div><script nonce="test" src="/grid.js"></script></body></html>` });
     });
     await page.goto('http://editor.test/');

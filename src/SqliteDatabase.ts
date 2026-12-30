@@ -480,7 +480,7 @@ export class SqliteDatabase {
     if (request.column !== undefined && !info.table.columns.some(column => column.name === request.column)) throw new Error('Choose a valid column.');
     if (replacing && request.column !== undefined) this.writableColumn(info, request.column);
     if (replacing && typeof request.replacement !== 'string') throw new Error('Enter replacement text.');
-    const matcher = new CellSearch(request.search, request.matchCase, replacing ? request.replacement : undefined, request.regex ?? false);
+    const matcher = new CellSearch(request.search, request.matchCase, replacing ? request.replacement : undefined, request.regex ?? false, request.wholeWord ?? false);
     let query: Query = { table: request.table, offset: 0, limit: 200 };
     let selected: Map<string, Set<string>> | undefined; let selectedRows: Row[] | undefined;
     if (request.scope?.type === 'selection') {
@@ -537,7 +537,7 @@ export class SqliteDatabase {
   }
 
   private searchSignature(info: TableInfo, request: SearchRequest, replacing: boolean): string {
-    return JSON.stringify({ schema: info.schema, table: request.table, scope: request.scope, column: request.column, search: request.search, replacement: request.replacement, matchCase: request.matchCase, regex: request.regex ?? false, replacing });
+    return JSON.stringify({ schema: info.schema, table: request.table, scope: request.scope, column: request.column, search: request.search, replacement: request.replacement, matchCase: request.matchCase, regex: request.regex ?? false, wholeWord: request.wholeWord ?? false, replacing });
   }
 
   /** Stage the replacement of one previewed cell after confirming its whole record is unchanged since the preview. */
@@ -554,7 +554,7 @@ export class SqliteDatabase {
     const row = records.length === 1 ? this.decode(info, records[0]!, 0, pending) : undefined;
     if (!row || !same(row.values, match.row.values)) throw new Error('This search result changed. Run the search again before navigating.');
     const value = row.values[info.table.columns.findIndex(field => field.name === column)]!; if (value.type !== 'text') throw new Error('Only text values can be replaced.');
-    const matched = new CellSearch(request.search, request.matchCase, request.replacement, request.regex ?? false).match(value);
+    const matched = new CellSearch(request.search, request.matchCase, request.replacement, request.regex ?? false, request.wholeWord ?? false).match(value);
     if (!matched) throw new Error('This search result changed. Run the search again before navigating.');
     const snapshot = async () => request.scope?.type === 'selection' ? (await this.page(this.searches.page(request.scope.snapshot).query)).snapshot : undefined;
     if (matched.after === matched.before) return { changes: 0, snapshot: await snapshot() };

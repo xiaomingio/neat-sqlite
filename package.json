@@ -1,59 +1,25 @@
 {
   "name": "neat-sqlite",
-  "displayName": "Neat SQLite - Database Editor",
-  "description": "Browse SQLite tables and safely edit records with staged changes and transaction saves.",
+  "private": true,
   "version": "0.1.1",
-  "publisher": "xiaomingio",
+  "description": "Browse SQLite tables and safely edit records with staged changes and transaction saves.",
   "license": "AGPL-3.0-only",
   "engines": {
-    "vscode": "^1.95.0",
     "node": ">=22"
   },
-  "categories": [
-    "Other"
-  ],
-  "main": "./dist/extension.js",
-  "contributes": {
-    "customEditors": [
-      {
-        "viewType": "neat-sqlite.editor",
-        "displayName": "Neat SQLite",
-        "selector": [
-          {
-            "filenamePattern": "*.sqlite"
-          },
-          {
-            "filenamePattern": "*.sqlite3"
-          },
-          {
-            "filenamePattern": "*.db"
-          },
-          {
-            "filenamePattern": "*.db3"
-          }
-        ],
-        "priority": "default"
-      }
-    ],
-    "commands": [
-      {
-        "command": "neat-sqlite.open",
-        "title": "Neat SQLite: Open Database"
-      }
-    ]
-  },
   "scripts": {
-    "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
+    "build:vscode": "node scripts/build.mjs --target=vscode",
+    "build:orca": "node scripts/build.mjs --target=orca",
+    "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
-    "test:ui": "npm run build && playwright test",
-    "vscode:prepublish": "npm run typecheck && npm run build",
-    "package": "node scripts/package.mjs",
-    "sample": "node scripts/create-sample.mjs",
-    "icon": "node scripts/render-icon.mjs",
+    "test:coverage": "node scripts/coverage-gate.mjs",
+    "test:ui": "npx playwright test",
+    "package": "npm run package:vscode",
+    "package:vscode": "node scripts/package.mjs",
     "package:verify": "node scripts/verify-package.mjs",
     "publish:marketplace": "node scripts/publish.mjs",
-    "publish:local": "node --env-file=.env.deploy.production scripts/publish.mjs"
+    "vscode:prepublish": "npm run build:vscode"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -67,11 +33,13 @@
     "csv-parse": "^7.0.3",
     "jsonc-parser": "^3.3.1",
     "re2js": "^2.9.0",
+    "sql.js": "^1.12.0",
     "sqlite3": "^6.0.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",
     "@types/node": "^22.0.0",
+    "@types/sql.js": "^1.4.9",
     "@types/vscode": "^1.95.0",
     "@vscode/vsce": "^3.6.0",
     "esbuild": "^0.25.0",
@@ -79,18 +47,11 @@
     "typescript": "^5.9.0",
     "yauzl": "^3.4.0"
   },
-  "keywords": [
-    "sqlite",
-    "database",
-    "table",
-    "editor"
-  ],
   "overrides": {
     "@azure/identity": {
       "@azure/msal-node": "^7.1.1"
     }
   },
-  "icon": "assets/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/xiaomingio/neat-sqlite.git"

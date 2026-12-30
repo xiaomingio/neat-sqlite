@@ -4,22 +4,23 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Browse, query, and edit local SQLite databases inside VS Code. Work with related tables in a compact spreadsheet, run SQL with typed results, and import or export CSV.
+Browse, query, and edit local SQLite databases inside VS Code and Orca. Work with related tables in a compact spreadsheet, run SQL with typed results, and import or export CSV.
 
 [Install from VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=xiaomingio.neat-sqlite) · [Report an issue](https://github.com/xiaomingio/neat-sqlite/issues)
 
-Available for Windows, macOS, and Linux on x64 and ARM64. VS Code installs the package for your platform automatically.
+Available for **VS Code** (Windows, macOS, and Linux on x64 and ARM64; VS Code installs the native package for your platform automatically) and **Orca** (powered by `sql.js` WebAssembly with zero native dependencies).
 
 ![Browse and edit SQLite tables](assets/screenshots/workbench.png)
 
 ## Features
 
-- Browse tables and read-only views page by page, with column filters and multi-column sorting.
-- Sort by several columns at once. Columns added first take priority; the sort panel lists every key, lets you reverse or reorder them, shows the generated `ORDER BY`, and resets all sorting.
+- Browse tables and read-only views page by page with automatic column-width fitting on open, column filters, and multi-column sorting.
+- Sort by several columns at once. Columns added first take priority; click the lightweight sort button next to a column name to toggle ascending/descending (Shift+Click for multi-column sort), or use the sort panel to reverse, reorder, preview the generated `ORDER BY`, and reset all sorting.
 - Build Text, Regular expression, Values, Number, Empty, Not empty, or Custom WHERE filters with a live SQL preview; conditions on different columns combine with AND.
 - Select rows, columns, or disjoint cells. Copy and paste require a complete rectangle. The status bar shows the sum, average, minimum, and maximum of selected numbers.
 - Stage value changes, inserts, deletes, CSV imports, and text replacements across tables, then save them in one transaction with Ctrl/Cmd+S.
-- Find with Ctrl/Cmd+F or replace with Ctrl/Cmd+R in one compact panel that stays open while you keep working in the grid or SQL editor. Replace matches one at a time, skipping any you want to keep, or replace all. Search the whole table or an exact selection, with optional regular expressions and capture-group replacement.
+- Find with Ctrl/Cmd+F or replace with Ctrl/Cmd+R in a unified floating panel that stays open while you keep working in the grid or SQL editor. Toggle **Aa** (Match case), **ab** (Match whole word), and **.\*** (RE2 regex); typing automatically locates the first match, with inline `<mark>` text highlighting and an active-match pulse. Replace matches one at a time, skipping any you want to keep, or replace all.
+- Switch between three row densities (**Comfortable**, **Compact**, and **Ultra**) in the toolbar; the choice is persisted automatically in both VS Code and Orca.
 - Fill selections, fill down, duplicate records, and edit complete records with multiline text and JSON. Follow foreign keys to related records.
 - Run SQL with syntax highlighting, table/column completion, cancellation, query history, saved queries, and CSV result export.
 - Create tables, add, rename, or drop columns, manage indexes and views, and run immediate SQL writes.
@@ -31,20 +32,25 @@ Available for Windows, macOS, and Linux on x64 and ARM64. VS Code installs the p
 
 ## Working with the table
 
-- Each column header shows the name, then the type and primary key. Active sort and filter buttons stay visible with an orange background. Hover or focus a header to reveal all four tools; the three-dot menu provides sorting, filtering, pinning, and visibility options.
+- Each table automatically fits column widths to its visible content when opened. Drag a column edge to resize manually, or double-click the edge to re-fit that column.
+- Column headers use a two-row layout showing the column name on top and its SQLite type (plus `PK` badge for primary keys) below. CSS-first flexible wrapping keeps the column name readable as a column narrows, gracefully giving priority to the text over secondary controls.
+- A lightweight sort button sits directly after the column name (click to toggle ascending/descending, Shift+Click to add to multi-column sort). The pinned `⋮` menu provides the full action set: sorting, multi-column sort, filtering, pinning, auto-fitting, moving display order left/right, selecting the entire column, hiding, and schema changes. Active sort and filter controls stay highlighted.
+- Drag a column header (≥5 px) to reorder columns visually, or click to select the entire column.
+- Click the `#` corner header for table-wide quick actions: auto-fit all columns, unpin all columns, show all hidden columns, and select all rows on the current page.
+- Row numbers are centered in the `#` column; hovering a row reveals a compact `⋮` row action menu (also available via right-click, Context Menu, or Shift+F10).
+- The toolbar includes a segmented three-tier row density switch (**Comfortable**, **Compact**, **Ultra**) shared by VS Code and Orca, with the choice persisted across sessions.
 - The toolbar shows a tip for the control under the pointer or with keyboard focus.
 - Navigate with arrow keys, Home/End, Ctrl/Cmd+Home/End, and Page Up/Down; arrows continue onto the adjacent page. Press Enter or F2 to edit.
 - Use the footer to move between pages, choose rows per page, or jump to a page. Sorting and filtering apply to the complete query before pagination.
-- Drag a column edge to resize it, or double-click the edge to fit its content.
 - Multiline text appears on one grid line with `↵` at line breaks, including SQL results. Editing, copying, saving, and exporting preserve the original text.
 
 **Display layout never changes the database.** Sorting, column order, width, pinning, and hidden columns only affect the editor view. Dragging a column does not reorder columns in the database file: SQLite can change column order only by rebuilding the table, which risks constraints, triggers, views, and programs that rely on column positions.
 
-Right-click a row number for Add record, Copy, Copy with headers, Edit record, Duplicate selected records, and Delete selected records. Right-clicking a fully selected row keeps the complete selected rows; otherwise, it selects that row. Keyboard users can focus a row number and press Context Menu or Shift+F10. Add record is also available in the Data menu.
+The row menu (hover `⋮`, right-click, or Shift+F10 on a row number) offers Add record, Copy, Copy with headers, Edit record, Duplicate selected records, and Delete selected records. Right-clicking a fully selected row keeps the complete selected rows; otherwise, it selects that row. Add record is also available in the Data menu.
 
 ## Find and replace
 
-Shortcuts and Edit menu actions open a compact, non-modal panel at the top right of the editor, like the VS Code find widget. You can keep selecting cells or editing SQL while it is open; a new selection updates the **Selection** scope. The panel moves to the bottom when it would cover a located match. It follows the active tab. Escape or the close button closes it. In **SQL Query**, Find and Replace edit the SQL source text; query results stay read-only. Replacing SQL text edits the draft and executes no SQL. Choose **Whole query** or **Selection** (the text selected when search opened), and use the editor’s Undo to revert replacements. In **Data**, press Ctrl/Cmd+F to open table search, or Ctrl/Cmd+R to open it with **Replace** checked. Checking **Replace** reveals the replacement field and actions; leaving it unchecked performs read-only Find. Search all columns or choose one, and toggle **Aa** (Match case, Alt+C) or **.\*** (regular expression, Alt+R) beside the search field. Enter finds all matches; pressing Enter again steps to the next match and Shift+Enter to the previous one. Results highlight the first match in each value.
+Shortcuts and Edit menu actions open a unified floating, non-modal Find & Replace bar at the top right of the editor. You can keep selecting cells or editing SQL while it is open; a new selection updates the **Selection** scope. The bar moves to the bottom when it would cover a located match. It follows the active tab, and Escape or the close button closes it. In **SQL Query**, Find and Replace edit the SQL source text; query results stay read-only. Replacing SQL text edits the draft and executes no SQL. Choose **Whole query** or **Selection** (the text selected when search opened), and use the editor’s Undo to revert replacements. In **Data**, press Ctrl/Cmd+F to open table search, or Ctrl/Cmd+R to open it with Replace expanded. Search all columns or choose one, and toggle **Aa** (Match case, Alt+C), **ab** (Match whole word, Alt+W), or **.\*** (regular expression, Alt+R) beside the search field. Typing automatically searches and locates the first match; press Enter to step to the next match and Shift+Enter to the previous one. Matching text is highlighted inline with `<mark>`, and the active match briefly pulses so it is easy to spot.
 
 **Whole table** searches every page, includes pending edits, and ignores the current table filters. **Selection** uses the exact cells selected on the loaded page when search opens, including disconnected selections. Select cells before opening search; expired or changed selections require reselection. Whole table is the initial scope; an explicit scope choice can be remembered.
 
@@ -74,7 +80,8 @@ Regular expressions use budgeted RE2 matching in the backend after SQLite applie
 
 ## Install
 
-Install **Neat SQLite - Database Editor** from the VS Code Extensions view, or build a platform-specific VSIX with `npm run package`, then choose **Extensions → Install from VSIX…** in VS Code. Open a `.sqlite`, `.sqlite3`, `.db`, or `.db3` file, or run **Neat SQLite: Open Database**.
+- **VS Code**: Install **Neat SQLite - Database Editor** from the VS Code Extensions view, or build a platform-specific VSIX with `npm run package:vscode`, then choose **Extensions → Install from VSIX…**. Open a `.sqlite`, `.sqlite3`, `.db`, or `.db3` file, or run **Neat SQLite: Open Database**.
+- **Orca**: Build the zero-native-dependency WASM bundle with `npm run build:orca` and load the `build/orca/` directory as a plugin (`orca plugin dev load ./build/orca` or install it in Orca). Open any `.sqlite`, `.sqlite3`, `.db`, or `.db3` file directly in Orca's custom editor.
 
 ## Development
 
@@ -85,12 +92,12 @@ npm install
 npm run typecheck
 npm test
 npm run build
-npx playwright install chromium --only-shell
-npm run test:ui
-npm run package
+npm run build:vscode
+npm run build:orca
+npm run package:vscode
 ```
 
-The VSIX is written to `release/` for the current platform and architecture; its native SQLite binary requires a matching target platform. `npm run sample` creates `examples/sample-workbench.sqlite` with 12,000 orders, 24,000 line items, related tables, views, and typed edge cases. Existing databases are preserved. See the [sample guide](examples/README.md) for pagination exercises, SQL queries, and CSV import files. `npm run icon` renders `assets/icon.svg` to `assets/icon.png`.
+`npm run build:vscode` builds the VS Code extension bundle into `build/vscode/`, and `npm run build:orca` builds the Orca sandboxed UI bundle with `sql.js` WebAssembly into `build/orca/`. `npm run package:vscode` writes the VSIX to `release/` for the current platform and architecture; the VS Code package's native SQLite binary requires a matching target platform. `examples/` includes sample SQLite databases, SQL queries, and CSV import files; see the [sample guide](examples/README.md).
 
 ## License
 
