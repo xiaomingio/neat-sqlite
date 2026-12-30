@@ -3,6 +3,7 @@
   "id": "neat-sqlite",
   "publisher": "xiaomingio",
   "name": "Neat SQLite",
+  "icon": "assets/icon.png",
   "author": {
     "name": "xiaomingio"
   },

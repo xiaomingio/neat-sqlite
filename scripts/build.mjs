@@ -259,6 +259,7 @@ async function buildOrca() {
 
   await Promise.all([
     writeFile(resolve(outDir, 'orca-plugin.json'), `${JSON.stringify(mergedManifest, null, 2)}\n`, 'utf8'),
+    copyIfExists(resolve(root, 'assets/icon.png'), resolve(outDir, 'assets/icon.png')),
     build({
       entryPoints: [resolve(root, 'src/orca/main.ts')],
       bundle: true,
