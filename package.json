@@ -18,8 +18,11 @@
     "package": "npm run package:vscode",
     "package:vscode": "node scripts/package.mjs",
     "package:verify": "node scripts/verify-package.mjs",
-    "publish:marketplace": "node scripts/publish.mjs",
-    "vscode:prepublish": "npm run build:vscode"
+    "deploy": "npm run deploy:vscode && npm run deploy:orca",
+    "deploy:vscode": "node scripts/publish-vscode.mjs",
+    "deploy:orca": "node scripts/publish-orca.mjs",
+    "vscode:prepublish": "npm run build:vscode",
+    "publish:marketplace": "npm run deploy:vscode"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
