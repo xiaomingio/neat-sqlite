@@ -4,6 +4,7 @@ Purpose: Orca custom editor entry point mounting neat-sqlite's SqliteEditor with
 /// <reference path="/Applications/Orca.app/Contents/Resources/plugins/types/orca-frame.d.ts" />
 import { SqliteEditor } from '../webview/SqliteEditor';
 import { HostClient } from './HostClient';
+import { createOrcaPreferencesStore } from './OrcaPreferencesStore';
 import { initOrcaEnhancements } from './orcaEnhancements';
 
 function syncThemeClass(scheme: 'light' | 'dark'): void {
@@ -29,10 +30,13 @@ if (typeof window.orca !== 'undefined' && typeof window.orca.on === 'function') 
 
 const root = document.getElementById('app');
 if (root) {
-  const client = new HostClient();
-  const editor = new SqliteEditor(root, client as unknown as ConstructorParameters<typeof SqliteEditor>[1]);
-  initOrcaEnhancements(root);
-  void client.ready().then(() => editor.start()).catch(error => {
+  const preferencesStore = createOrcaPreferencesStore();
+  const client = new HostClient(preferencesStore);
+  void client.ready().then(() => {
+    const editor = new SqliteEditor(root, client as unknown as ConstructorParameters<typeof SqliteEditor>[1]);
+    initOrcaEnhancements(root);
+    return editor.start();
+  }).catch(error => {
     const message = error instanceof Error ? error.message : String(error);
     const banner = document.createElement('div');
     banner.style.padding = '16px';

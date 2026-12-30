@@ -4,6 +4,7 @@ Purpose: Replace VS Code webview HostClient with an Orca sandboxed-ui custom edi
 /// <reference path="/Applications/Orca.app/Contents/Resources/plugins/types/orca-frame.d.ts" />
 import { CsvImport } from '../CsvImport';
 import type { Action, Result, Status } from '../protocol';
+import { pickGlobalPreferences, type PreferencesStore } from '../webview/PreferencesStore';
 import { BrowserSqliteDatabase } from './BrowserSqliteDatabase';
 
 const VIEW_STATE_MAX_CHARS = 16384;
@@ -62,11 +63,13 @@ export class HostClient {
   private readonly readyPromise: Promise<void>;
   private lastMemoryState: unknown;
   private lastBytes?: ArrayBuffer;
+  private hydratedGlobalPrefs: Record<string, unknown> | null = null;
+  private lastSavedGlobalPrefsJson?: string;
 
   onStatus?: (status: Status, external?: boolean) => void;
   onFlush?: () => Promise<void>;
 
-  constructor() {
+  constructor(private readonly preferencesStore?: PreferencesStore<Record<string, unknown>>) {
     this.readyPromise = this.init();
   }
 
@@ -77,7 +80,19 @@ export class HostClient {
   private async init(): Promise<void> {
     const docApi = window.orca?.document;
     if (!docApi) throw new Error('Orca document API is unavailable in this frame.');
-    const initial = await docApi.get();
+    const [initial, loadedPrefs] = await Promise.all([
+      docApi.get(),
+      this.preferencesStore ? this.preferencesStore.load() : Promise.resolve(null),
+    ]);
+    const globalPrefs = pickGlobalPreferences(loadedPrefs);
+    if (globalPrefs) {
+      this.hydratedGlobalPrefs = { ...globalPrefs };
+      try {
+        this.lastSavedGlobalPrefsJson = JSON.stringify(globalPrefs);
+      } catch {
+        // Ignore serialization errors for deduplication tracking.
+      }
+    }
     await this.loadDocument(initial.content.kind === 'bytes' ? initial.content.bytes : new ArrayBuffer(0), initial.version, initial.readOnly);
 
     docApi.onDidChange(doc => {
@@ -253,11 +268,19 @@ export class HostClient {
 
   getState<T>(): T | undefined {
     const docApi = window.orca?.document;
+    let tabState: unknown = this.lastMemoryState;
     if (docApi && 'getViewState' in docApi) {
       const value = docApi.getViewState();
-      if (value !== null && value !== undefined) return value as T;
+      if (value !== null && value !== undefined) tabState = value;
     }
-    return this.lastMemoryState as T | undefined;
+    const base = tabState && typeof tabState === 'object' && !Array.isArray(tabState)
+      ? (tabState as Record<string, unknown>)
+      : undefined;
+    if (!base && !this.hydratedGlobalPrefs) return tabState as T | undefined;
+    return {
+      ...(base ?? {}),
+      ...(this.hydratedGlobalPrefs ?? {}),
+    } as T;
   }
 
   setState(state: unknown): void {
@@ -271,6 +294,20 @@ export class HostClient {
         }
       } catch {
         // Ignore view state serialization/size errors.
+      }
+    }
+    const globalPrefs = pickGlobalPreferences(state);
+    if (globalPrefs && this.preferencesStore) {
+      this.hydratedGlobalPrefs = { ...globalPrefs };
+      let serializedGlobal: string | undefined;
+      try {
+        serializedGlobal = JSON.stringify(globalPrefs);
+      } catch {
+        return;
+      }
+      if (serializedGlobal && serializedGlobal !== this.lastSavedGlobalPrefsJson) {
+        this.lastSavedGlobalPrefsJson = serializedGlobal;
+        void this.preferencesStore.save(globalPrefs);
       }
     }
   }

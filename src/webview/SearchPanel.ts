@@ -4,7 +4,7 @@ Purpose: Own shared Find and Replace controls, exact search scopes and identity-
 import type { SearchHit, SearchResult, SearchScope, Table } from '../protocol';
 import { SqlTextSearch, type SqlSearchOptions } from './SqlTextSearch';
 import { HostClient } from './HostClient';
-import { Locale } from './Locale';
+import { Locale, type TranslationKey } from './Locale';
 import { button, element } from './Dialog';
 import { setIcon } from './Icons';
 export type SearchPreferences = { scope?: 'table' | 'selection'; matchCase?: boolean; wholeWord?: boolean; regex?: boolean; search?: string; replacement?: string };
@@ -97,9 +97,10 @@ export class SearchPanel {
     };
     this.invalidate();
   }
-  private t(text: string, params?: Record<string, string | number>): string { return this.locale.t(text, params); }
+  private t(text: TranslationKey, params?: Record<string, string | number>): string { return this.locale.t(text, params); }
+  private tDynamic(text: string, params?: Record<string, string | number>): string { return this.locale.tDynamic(text, params); }
   /** A compact option toggle; the checkbox covers the glyph, so it stays the native, labelled control. */
-  private toggle(parent: HTMLElement, glyph: string, label: string, shortcut: string, checked: boolean, glyphClass = '', wholeWordSvg = false): HTMLInputElement {
+  private toggle(parent: HTMLElement, glyph: string, label: TranslationKey, shortcut: string, checked: boolean, glyphClass = '', wholeWordSvg = false): HTMLInputElement {
     const root = element('label', 'neat-search-toggle'); const input = element('input'); input.type = 'checkbox'; input.checked = checked; input.setAttribute('aria-label', this.t(label)); root.title = `${this.t(label)} (${shortcut})`;
     const text = element('span', glyphClass); text.setAttribute('aria-hidden', 'true');
     if (wholeWordSvg) text.innerHTML = '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><text x="8" y="10.5" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.5" font-weight="500" font-family="inherit">ab</text><path d="M2.5 13v1.2h11V13" stroke-width="1.2" stroke-linecap="square"/></svg>';
@@ -109,7 +110,7 @@ export class SearchPanel {
     root.onmousedown = event => { if (document.activeElement === this.term || document.activeElement === this.replacement) event.preventDefault(); };
     parent.append(root); return input;
   }
-  private iconButton(icon: 'arrowUp' | 'arrowDown', label: string, shortcut: string, action: () => void): HTMLButtonElement {
+  private iconButton(icon: 'arrowUp' | 'arrowDown', label: TranslationKey, shortcut: string, action: () => void): HTMLButtonElement {
     const control = button('', action, 'neat-search-nav'); setIcon(control, icon);
     control.setAttribute('aria-label', this.t(label)); control.title = `${this.t(label)} (${shortcut})`;
     // Keep keyboard focus inside the find/replace input when clicking nav arrows.
@@ -166,7 +167,7 @@ export class SearchPanel {
     if (this.message) { this.note.textContent = this.message; return; }
     if (unavailable) this.note.textContent = sql ? this.t('Select SQL text, or choose Whole query explicitly.') : this.context?.selectionError ?? this.t('Selection is unavailable. Select cells in Data, or choose Whole table explicitly.');
     else if (this.mode !== 'replace') this.note.textContent = '';
-    else if (!this.writable) this.note.textContent = this.t(this.context?.table?.reason ?? 'The selected table is read-only.');
+    else if (!this.writable) this.note.textContent = this.tDynamic(this.context?.table?.reason ?? 'The selected table is read-only.');
     else this.note.textContent = '';
   }
   private options(): SqlSearchOptions { return { scope: this.scope.value as 'table' | 'selection', search: this.term.value, replacement: this.mode === 'replace' ? this.replacement.value : undefined, matchCase: this.matchCase.checked, wholeWord: this.wholeWord.checked, regex: this.regex.checked }; }
@@ -194,7 +195,7 @@ export class SearchPanel {
     this.root.setAttribute('aria-busy', String(this.busy));
   }
   private setBusy(busy: boolean): void { this.busy = busy; this.updateControls(); }
-  private showError(error: unknown): void { this.error.textContent = this.t(error instanceof Error ? error.message : String(error)); }
+  private showError(error: unknown): void { this.error.textContent = this.tDynamic(error instanceof Error ? error.message : String(error)); }
   private async search(autoLocate = true): Promise<void> {
     if (!this.open || !this.term.value) { this.invalidate(); return; }
     const blocked = this.scope.value === 'selection' && !this.selectionAvailable || this.mode === 'replace' && !this.writable;

@@ -5,12 +5,13 @@ import type { Action, Column, ColumnFilter, Edit, Page, Query, Row, SearchHit, S
 import { Tooltips } from './Tooltips';
 import { HostClient } from './HostClient';
 import { Dialog, button, element } from './Dialog';
-import { Locale } from './Locale';
+import { Locale, type TranslationKey } from './Locale';
 import { ColumnFilterPanel } from './ColumnFilterPanel';
 import { CellSelection } from './CellSelection';
-import { setIcon } from './Icons';
+import { createIcon, setIcon } from './Icons';
 import { applyEdits, format as formatJson, parseTree, type ParseError } from 'jsonc-parser';
 import { SqlWorkspace, type SqlPreferences } from './SqlWorkspace';
+import { createCodeEditor, detectCellLanguage, highlightSqlReadOnly, type CellLanguage } from './CodeHighlight';
 import { singleLineText, renderCellText } from './CellText';
 import { SearchPanel, type SearchHighlight, type SearchPreferences } from './SearchPanel';
 import { DatabaseTools } from './DatabaseTools';
@@ -75,16 +76,16 @@ function renderCellWithHighlight(target: HTMLElement, value: string, regex: RegE
   target.replaceChildren(frag);
 }
 /** Tips keys for the top-level menus. */
-const MENU_TIPS: Record<string, string> = { File: 'Click: save, export, snapshot, or refresh', View: 'Click: table list, columns, and sort order', Edit: 'Click: undo, copy, paste, or set values', Data: 'Click: add, delete, or filter records', Settings: 'Click: change the interface language' };
+const MENU_TIPS: Record<string, TranslationKey> = { File: 'Click: save, export, snapshot, or refresh', View: 'Click: table list, columns, and sort order', Edit: 'Click: undo, copy, paste, or set values', Data: 'Click: add, delete, or filter records', Settings: 'Click: change the interface language' };
 const MIN_COLUMN_WIDTH = 120;
 const MAX_COLUMN_WIDTH = 800;
 const AUTO_FIT_MAX_WIDTH = 480;
 /** Menu entry: label, action, optional shortcut text, and availability (defaults to enabled). */
-type Command = [label: string, action: () => void, shortcut?: string, enabled?: boolean];
+type Command = [label: TranslationKey, action: () => void, shortcut?: string, enabled?: boolean];
 type ViewState = { offset: number; pageSize?: number; sort?: Query['sort']; filters?: ColumnFilter[]; widths: Record<string, number>; hidden: string[]; pinned: string[]; order: string[]; scrollTop: number; scrollLeft: number };
 type RowDensity = 'comfortable' | 'compact' | 'ultra';
 const DENSITY_ROW_HEIGHT: Record<RowDensity, number> = { comfortable: 36, compact: 28, ultra: 22 };
-const DENSITY_OPTIONS: ReadonlyArray<{ value: RowDensity; label: string; short: string; title: string }> = [
+const DENSITY_OPTIONS: ReadonlyArray<{ value: RowDensity; label: TranslationKey; short: string; title: TranslationKey }> = [
   { value: 'comfortable', label: 'Comfortable', short: 'Co', title: 'Row density: comfortable' },
   { value: 'compact', label: 'Compact', short: 'C', title: 'Row density: compact' },
   { value: 'ultra', label: 'Ultra', short: 'U', title: 'Row density: ultra' },
@@ -147,7 +148,7 @@ export class SqliteEditor {
   private readonly defaultWidths = new Map<string, number>();
   private readonly autoFittedTables = new Set<string>();
   private readonly hint = element('span', 'toolbar-hint');
-  private readonly tooltips = new Tooltips(this.hint, (text, params) => this.t(text, params));
+  private readonly tooltips = new Tooltips(this.hint, (text, params) => this.t(text, params), text => this.tDynamic(text));
   /** Selection to apply after a keyboard page change finishes loading. */
   private pendingCursor?: { row: 'first' | 'last'; column: number };
   private persistTimer?: ReturnType<typeof setTimeout>;
@@ -160,7 +161,7 @@ export class SqliteEditor {
     this.host.onStatus = (status, external) => { const refresh = external || this.status.pending > 0 && status.pending === 0; this.status = status; this.renderStatus(); this.renderList(); if (refresh && !this.busy) void this.perform(() => this.loadPage()); };
     this.host.onFlush = async () => { await this.activeFlush?.(); };
     this.root.className = 'sqlite-editor'; this.workspace.append(this.sidebar, this.splitter, this.main);
-    this.pagination.setAttribute('aria-label', this.t('Pagination')); this.main.append(this.context, this.notice, this.viewport, this.pagination); this.root.append(this.toolbar, this.workspace, this.footer);
+    this.pagination.setAttribute('aria-label', this.t('Pagination')); this.main.append(this.context, this.notice, this.viewport, this.footer); this.root.append(this.toolbar, this.workspace);
     this.notice.setAttribute('role', 'alert'); this.notice.hidden = true; this.viewport.tabIndex = 0;
     this.viewport.setAttribute('aria-label', 'Database records'); this.footer.setAttribute('role', 'status');
     this.search.type = 'search'; this.search.oninput = () => { this.tableSearch = this.search.value; this.renderList(); };
@@ -183,7 +184,8 @@ export class SqliteEditor {
     this.applyTheme(); this.renderShell();
   }
   async start(): Promise<void> { await this.perform(async () => { const result = await this.host.request({ type: 'metadata' }); this.tables = result.tables ?? []; await this.selectTable(this.preferences.table ?? this.tables[0]?.name); }); }
-  private t(text: string, params?: Record<string, string | number>): string { return this.locale.t(text, params); }
+  private t(text: TranslationKey, params?: Record<string, string | number>): string { return this.locale.t(text, params); }
+  private tDynamic(text: string, params?: Record<string, string | number>): string { return this.locale.tDynamic(text, params); }
   private persist(): void { clearTimeout(this.persistTimer); this.persistTimer = undefined; this.host.setState(this.preferences); }
   /** Scrolling fires continuously; store the position after it settles. */
   private schedulePersist(): void { if (this.persistTimer === undefined) this.persistTimer = setTimeout(() => this.persist(), 250); }
@@ -222,7 +224,7 @@ export class SqliteEditor {
   }
   private showError(error: string): void {
     this.error = error; this.notice.hidden = !error;
-    this.errorText.textContent = this.t(error);
+    this.errorText.textContent = this.tDynamic(error);
     this.notice.replaceChildren(this.errorText, button(this.t('Retry'), () => void this.perform(this.retry ?? (() => this.loadPage()))), button('', () => this.showError(''), 'icon-button')); setIcon(this.notice.lastElementChild as HTMLButtonElement, 'close');
     (this.notice.lastElementChild as HTMLButtonElement).setAttribute('aria-label', this.t('Dismiss error'));
   }
@@ -233,7 +235,7 @@ export class SqliteEditor {
   private renderToolbar(): void {
     this.toolbar.replaceChildren(); this.menuOpeners.clear(); this.toolbar.setAttribute('aria-label', this.t('Editor menu'));
     // Item availability is evaluated when a menu opens, so it reflects the current status and selection.
-    const commands: [string, () => Command[]][] = [
+    const commands: [TranslationKey, () => Command[]][] = [
       ['File', () => [['Save changes', () => void this.run({ type: 'save' }), '⌘/Ctrl S', this.status.pending > 0], ['Import CSV…', () => this.databaseTools().importCsv(), undefined, this.editable], ['Export current view…', () => void this.run({ type: 'export', query: this.query }), undefined, !!this.table], ['Save database snapshot…', () => this.backupDialog()], ['Refresh database', () => void this.run({ type: 'refresh' }), undefined, this.status.pending === 0]]],
       ['View', () => [[this.collapsed ? 'Show table list' : 'Hide table list', () => this.toggleSidebar()], ['Choose columns…', () => this.chooseColumns(), undefined, !!this.table], ['Sort order…', () => this.sortPanel(), undefined, !!this.table && this.tab === 'data'], ['Reset all sorting', () => void this.changeQuery({ sort: undefined }), undefined, !!this.view.sort?.length]]],
       ['Edit', () => [['Undo', () => this.undoRedo(false), '⌘/Ctrl Z', this.canUndo], ['Redo', () => this.undoRedo(true), '⇧⌘/Ctrl Z', this.canRedo], ['Find…', () => this.openSearch('find', true), '⌘/Ctrl F', this.tab !== 'structure' && (!!this.table || this.tab === 'sql')], ['Replace…', () => this.openSearch('replace', true), '⌘/Ctrl R', this.tab !== 'structure' && (!!this.table || this.tab === 'sql')], ['Fill selection…', () => this.fillSelection(), undefined, this.editable && this.hasSelection], ['Fill down', () => void this.fillDown(), '⌘/Ctrl D', this.editable && this.hasSelection], ['Edit record…', () => this.editRecord(), undefined, this.hasSelection], ...(() => { const cell = this.cellCommands(); return [cell.copy, cell.copyHeaders, cell.paste, cell.edit, cell.null, cell.empty]; })(), ['Discard all changes…', () => this.confirmDiscard(), undefined, this.status.pending > 0]]],
@@ -251,6 +253,12 @@ export class SqliteEditor {
     }
     const undo = button('', () => this.undoRedo(false), 'undo-button icon-button'); setIcon(undo, 'undo'); undo.dataset.tooltip = 'Click: undo the last unsaved change'; undo.title = this.t('Undo'); undo.setAttribute('aria-label', this.t('Undo'));
     const redo = button('', () => this.undoRedo(true), 'redo-button icon-button'); setIcon(redo, 'redo'); redo.dataset.tooltip = 'Click: redo the undone change'; redo.title = this.t('Redo'); redo.setAttribute('aria-label', this.t('Redo'));
+    const addRecordBtn = button('', () => this.addRecord(), 'neat-add-record-btn');
+    addRecordBtn.append(createIcon('plus'), element('span', '', this.t('Add record')));
+    addRecordBtn.dataset.tooltip = 'Click: add a new record to this table';
+    addRecordBtn.title = this.t('Add record');
+    addRecordBtn.setAttribute('aria-label', this.t('Add record'));
+    addRecordBtn.disabled = !this.editable || this.busy;
     const hint = this.hint; this.tooltips.refresh();
     const densityGroup = element('div', 'neat-density-switch');
     densityGroup.setAttribute('role', 'group');
@@ -270,7 +278,7 @@ export class SqliteEditor {
     const help = button('', () => this.help(), 'icon-button'); setIcon(help, 'help'); help.dataset.tooltip = 'Click: open the quick guide'; help.setAttribute('aria-label', this.t('Help')); help.title = this.t('Quick guide');
     const theme = button('', () => { this.preferences.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; this.applyTheme(); this.persist(); }, 'icon-button theme-button'); theme.dataset.tooltip = 'Click: switch between light and dark themes'; theme.setAttribute('aria-label', this.t('Toggle theme')); theme.title = this.t('Toggle theme');
     setIcon(theme, document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon');
-    this.toolbar.append(undo, redo, hint, densityGroup, help, theme);
+    this.toolbar.append(undo, redo, addRecordBtn, hint, densityGroup, help, theme);
   }
   private openMenu(control: HTMLButtonElement, items: Command[]): void {
     if (control.getAttribute('aria-expanded') === 'true') { this.closeMenu(); return; }
@@ -278,7 +286,7 @@ export class SqliteEditor {
     if (items.some(item => item[0] === 'Language')) this.languageSubmenu(menu, menu.querySelector('button')!);
     document.body.append(menu); this.activeMenu = menu; control.setAttribute('aria-expanded', 'true');
     const rect = control.getBoundingClientRect(); menu.style.left = `${Math.max(4, Math.min(rect.left, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${rect.bottom}px`;
-    menu.querySelector<HTMLButtonElement>(':scope > button:enabled')?.focus();
+    menu.focus({ preventScroll: true });
     const keys = menu.onkeydown!;
     menu.onkeydown = event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); this.adjacentMenu(control, event.key === 'ArrowRight' ? 1 : -1, true); return; } keys.call(menu, event); };
   }
@@ -288,14 +296,14 @@ export class SqliteEditor {
   }
   /** Build a menu whose keyboard model skips disabled items and returns focus to its opener on Escape. */
   private commandMenu(items: Command[], opener?: HTMLElement): HTMLDivElement {
-    const menu = element('div', 'command-menu'); menu.setAttribute('role', 'menu');
+    const menu = element('div', 'command-menu'); menu.setAttribute('role', 'menu'); menu.tabIndex = -1;
     for (const [label, action, shortcut, enabled = true] of items) {
       const item = button('', () => { this.closeMenu(); action(); }); item.setAttribute('role', 'menuitem'); item.setAttribute('aria-label', this.t(label)); item.disabled = !enabled;
       item.append(element('span', '', this.t(label))); if (shortcut) { const hint = element('span', 'shortcut', shortcut); hint.setAttribute('aria-hidden', 'true'); item.append(hint); } menu.append(item);
     }
     menu.onkeydown = event => {
       const buttons = Array.from(menu.querySelectorAll<HTMLButtonElement>(':scope > button:enabled')); const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1) + buttons.length) % buttons.length]?.focus(); }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); const next = index === -1 ? (event.key === 'ArrowDown' ? 0 : buttons.length - 1) : (index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length; buttons[next]?.focus(); }
       else if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); (event.key === 'Home' ? buttons[0] : buttons.at(-1))?.focus(); }
       else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.closeMenu(); (opener ?? this.viewport).focus({ preventScroll: true }); }
       else if (event.key === 'Tab') this.closeMenu();
@@ -362,7 +370,9 @@ export class SqliteEditor {
     this.context.replaceChildren();
     if (this.collapsed) {
       const expand = button('', () => this.toggleSidebar(), 'icon-button'); setIcon(expand, 'chevronRight'); expand.dataset.tooltip = 'Click: show the table list'; expand.title = this.t('Show table list'); expand.setAttribute('aria-label', this.t('Show table list')); this.context.append(expand);
-      const chooser = button(this.table?.name ?? this.t('Select table'), () => this.tableChooser(), 'table-chooser'); chooser.append(element('span', '', ' ▾')); chooser.setAttribute('aria-label', this.t('Select table')); chooser.setAttribute('aria-haspopup', 'dialog'); chooser.setAttribute('aria-expanded', 'false'); chooser.onkeydown = event => { if (event.key === 'ArrowDown') { event.preventDefault(); this.tableChooser(); } }; this.context.append(chooser);
+      const chooser = button('', () => this.tableChooser(), 'table-chooser');
+      chooser.append(element('span', 'neat-chooser-label', this.table?.name ?? this.t('Select table')), createIcon('chevronDown', 'neat-chooser-chevron'));
+      chooser.setAttribute('aria-label', this.t('Select table')); chooser.setAttribute('aria-haspopup', 'dialog'); chooser.setAttribute('aria-expanded', 'false'); chooser.onkeydown = event => { if (event.key === 'ArrowDown') { event.preventDefault(); this.tableChooser(); } }; this.context.append(chooser);
     } else this.context.append(element('strong', 'current-table', this.table?.name ?? this.t('Tables')));
     const tabs = element('nav', 'tabs'); tabs.setAttribute('aria-label', this.t('Table view'));
     for (const [tab, label] of [['data', 'Data'], ['structure', 'Structure'], ['sql', 'SQL Query']] as const) { const item = button(this.t(label), () => { if (this.tab !== tab) this.searchPanel?.close(); this.tab = tab; this.renderContext(); this.renderContent(); this.renderStatus(); }, 'tab'); item.setAttribute('aria-pressed', String(this.tab === tab)); tabs.append(item); }
@@ -576,7 +586,7 @@ export class SqliteEditor {
     body.oncontextmenu = event => { const hit = cellAt(event); if (!hit) return; event.preventDefault(); if (event.ctrlKey || event.metaKey) return; if (!this.selected(hit.row, hit.column)) { this.selection.start(hit.row, hit.column); this.renderSelection(); } this.cellMenu(event.clientX, event.clientY); };
     grid.append(body); this.viewport.append(grid); this.updateMenuAnchor(); this.updateColumnGeometry();
     if (!this.page.rows.length) this.viewport.append(element('p', 'empty-state', `${this.t('No records')} · ${this.t('Add a record or change the filter.')}`));
-    if (!this.table.editable || this.status.readOnly) this.viewport.append(element('p', 'read-only-note', this.t('Read-only: {reason}', { reason: this.t(this.table.reason ?? 'Read-only database') })));
+    if (!this.table.editable || this.status.readOnly) this.viewport.append(element('p', 'read-only-note', this.t('Read-only: {reason}', { reason: this.tDynamic(this.table.reason ?? 'Read-only database') })));
     this.viewport.scrollTop = this.view.scrollTop; this.viewport.scrollLeft = this.view.scrollLeft; this.renderSelection();
   }
   /** Direct header pointer gesture: drag ≥5px to reorder display columns; click selects entire column. */
@@ -786,14 +796,14 @@ export class SqliteEditor {
     const panel = element('div', 'structure'); const actions = element('div', 'tool-actions');
     const addColumn = button(this.t('Add column…'), () => this.databaseTools().column('add')); addColumn.disabled = !this.table?.editable || this.status.readOnly || this.table?.kind !== 'table'; actions.append(addColumn);
     actions.append(button(this.t('Edit structure…'), () => this.databaseTools().schema('column')), button(this.t('Create table…'), () => this.databaseTools().schema('table'))); panel.append(actions); const table = element('table', 'structure-table'); const head = element('tr');
-    for (const label of ['Column', 'Type', 'Not null', 'Default', 'Primary key', 'Generated', 'Actions']) head.append(element('th', '', this.t(label))); const thead = element('thead'); thead.append(head); table.append(thead);
+    for (const label of ['Column', 'Type', 'Not null', 'Default', 'Primary key', 'Generated', 'Actions'] as const) head.append(element('th', '', this.t(label))); const thead = element('thead'); thead.append(head); table.append(thead);
     const body = element('tbody'); for (const column of this.table!.columns) { const row = element('tr'); for (const text of [column.name, column.type || 'ANY', column.notNull ? '✓' : '—', column.defaultValue ?? '—', column.pk ? String(column.pk) : '—', column.generated ? '✓' : '—']) row.append(element('td', '', text)); const controls = element('td'); const rename = button(this.t('Rename…'), () => this.databaseTools().column('rename', column), 'structure-action'); rename.setAttribute('aria-label', this.t('Rename column {column}', { column: column.name })); const remove = button(this.t('Delete…'), () => this.databaseTools().column('delete', column), 'structure-action'); remove.setAttribute('aria-label', this.t('Delete column {column}', { column: column.name })); rename.disabled = remove.disabled = !this.table?.editable || this.status.readOnly || this.table?.kind !== 'table'; controls.append(rename, remove); row.append(controls); body.append(row); } table.append(body); panel.append(table);
     type IndexInfo = { name: string; unique: number; origin: string }; type KeyInfo = { id: number; table: string; from: string; to: string | null; on_update: string; on_delete: string };
     const indexes = (this.table!.indexes as IndexInfo[]).map(index => `${index.name}${index.unique ? ' · UNIQUE' : ''}${index.origin === 'pk' ? ' · PRIMARY KEY' : index.origin === 'u' ? ' · UNIQUE constraint' : ''}`);
     const groups = new Map<number, KeyInfo[]>(); for (const key of this.table!.foreignKeys as KeyInfo[]) groups.set(key.id, [...(groups.get(key.id) ?? []), key]);
     const keys = [...groups.values()].map(group => `(${group.map(key => key.from).join(', ')}) → ${group[0]!.table}(${group.map(key => key.to ?? '').join(', ')})${group[0]!.on_delete && group[0]!.on_delete !== 'NO ACTION' ? ` · ON DELETE ${group[0]!.on_delete}` : ''}${group[0]!.on_update && group[0]!.on_update !== 'NO ACTION' ? ` · ON UPDATE ${group[0]!.on_update}` : ''}`);
     for (const [title, values, empty] of [['Indexes', indexes, 'No indexes'], ['Foreign keys', keys, 'No foreign keys']] as const) { panel.append(element('h3', '', this.t(title))); if (!values.length) { panel.append(element('p', 'muted', this.t(empty))); continue; } const list = element('ul', 'structure-list'); for (const value of values) list.append(element('li', '', value)); panel.append(list); }
-    panel.append(element('h3', '', this.t('Create SQL')), element('pre', '', this.table!.sql)); this.viewport.append(panel);
+    panel.append(element('h3', '', this.t('Create SQL')), highlightSqlReadOnly(this.table!.sql)); this.viewport.append(panel);
   }
   private renderStatus(): void {
     this.pagination.replaceChildren(); this.pagination.hidden = this.tab !== 'data' || !this.table; this.footer.replaceChildren(); const pending = element('span', 'pending-status', this.status.pending ? this.t('Unsaved changes: {count}', { count: this.status.pending }) : this.t('No unsaved changes')); this.footer.append(pending);
@@ -801,14 +811,16 @@ export class SqliteEditor {
     const selected = this.selection.snapshot(this.page.rows.length, this.columns.length); if (selected) this.footer.append(element('span', 'selection-status', `${this.t('Selected cells: {count}', { count: (selected.cells?.length ?? selected.rowCount * selected.columnCount).toLocaleString() })}${this.selectionStatistics()}`));
     const spacer = element('span', 'status-spacer'); this.footer.append(spacer);
     if (this.table && this.tab === 'data') {
-      const previous = button(this.t('Previous page'), () => this.changePage(-1)); previous.disabled = this.view.offset === 0 || this.loading; previous.dataset.tooltip = 'Click: previous page';
-      const next = button(this.t('Next page'), () => this.changePage(1)); next.disabled = !this.page.hasMore || this.loading; next.dataset.tooltip = 'Click: next page · Arrow Down on the last record also continues';
+      const previous = button('', () => this.changePage(-1), 'neat-pager-btn'); previous.append(createIcon('chevronLeft')); previous.title = this.t('Previous page'); previous.setAttribute('aria-label', this.t('Previous page')); previous.disabled = this.view.offset === 0 || this.loading; previous.dataset.tooltip = 'Click: previous page';
+      const next = button('', () => this.changePage(1), 'neat-pager-btn'); next.append(createIcon('chevronRight')); next.title = this.t('Next page'); next.setAttribute('aria-label', this.t('Next page')); next.disabled = !this.page.hasMore || this.loading; next.dataset.tooltip = 'Click: next page · Arrow Down on the last record also continues';
       const rows = element('span', 'row-status', this.t('Rows: {start}–{end}', { start: this.page.rows.length ? this.page.offset + 1 : 0, end: this.page.offset + this.page.rows.length }));
-      const page = button(this.t('Page {page}', { page: Math.floor(this.view.offset / this.pageSize) + 1 }), () => this.jumpPage()); page.setAttribute('aria-label', this.t('Go to page…'));
-      const size = element('select'); size.setAttribute('aria-label', this.t('Rows per page')); for (const count of [50, 100, 200, 500]) { const option = element('option', '', this.t('{count} / page', { count })); option.value = String(count); size.append(option); } size.value = String(this.pageSize); size.disabled = this.loading; size.onchange = () => { this.view.pageSize = Number(size.value); this.view.offset = 0; this.selection.clear(); this.persist(); void this.perform(() => this.loadPage()); };
+      const page = button(this.t('Page {page}', { page: Math.floor(this.view.offset / this.pageSize) + 1 }), () => this.jumpPage(), 'neat-pager-page'); page.setAttribute('aria-label', this.t('Go to page…'));
+      const size = element('select', 'neat-pager-size'); size.setAttribute('aria-label', this.t('Rows per page')); for (const count of [50, 100, 200, 500]) { const option = element('option', '', this.t('{count} / page', { count })); option.value = String(count); size.append(option); } size.value = String(this.pageSize); size.disabled = this.loading; size.onchange = () => { this.view.pageSize = Number(size.value); this.view.offset = 0; this.selection.clear(); this.persist(); void this.perform(() => this.loadPage()); };
       this.pagination.append(rows, previous, page, next, size);
+      this.footer.append(this.pagination);
     }
     const undo = this.toolbar.querySelector<HTMLButtonElement>('.undo-button'); if (undo) undo.disabled = !this.canUndo || this.busy; const redo = this.toolbar.querySelector<HTMLButtonElement>('.redo-button'); if (redo) redo.disabled = !this.canRedo || this.busy;
+    const addBtn = this.toolbar.querySelector<HTMLButtonElement>('.neat-add-record-btn'); if (addBtn) addBtn.disabled = !this.editable || this.busy;
   }
   /** Move one page; `cursor` places the keyboard selection on the new page once it loads. */
   private changePage(direction: 1 | -1, cursor?: { row: 'first' | 'last'; column: number }): void {
@@ -904,12 +916,16 @@ export class SqliteEditor {
   /** Cell commands shared by the Edit menu and the cell context menu, with availability for the current state. */
   private cellCommands(): Record<'copy' | 'copyHeaders' | 'paste' | 'edit' | 'null' | 'empty' | 'delete', Command> {
     const selected = this.hasSelection; const writable = this.editable && selected;
+    const canEditCursor = writable && (!this.cursor || this.canEditPoint(this.cursor));
     return {
       copy: ['Copy', () => void this.perform(() => this.copy(false)), '⌘/Ctrl C', selected], copyHeaders: ['Copy with headers', () => void this.perform(() => this.copy(true)), '⇧⌘/Ctrl C', selected],
-      paste: ['Paste', () => void this.perform(() => this.paste()), '⌘/Ctrl V', writable], edit: ['Edit cell…', () => this.editCell(), 'Enter / F2', writable],
+      paste: ['Paste', () => void this.perform(() => this.paste()), '⌘/Ctrl V', writable], edit: [canEditCursor ? 'Edit cell…' : 'View cell…', () => this.editCell(), 'Enter / F2', selected],
       null: ['Set to NULL', () => void this.setSelected({ type: 'null', value: '' }), undefined, writable], empty: ['Set to empty text', () => void this.setSelected({ type: 'text', value: '' }), undefined, writable],
       delete: ['Delete selected records…', () => this.deleteRecords(), undefined, writable]
     };
+  }
+  private canEditPoint(point: Point): boolean {
+    return this.editable && !this.page.rows[point.row]?.deleted && !this.columns[point.column]?.generated && this.getValue(point).type !== 'blob';
   }
   private checkEditable(point: Point): void { if (!this.editable || this.page.rows[point.row]?.deleted) throw new Error(this.t('The selected table is read-only.')); if (this.columns[point.column]?.generated) throw new Error(this.t('This column is generated by SQLite.')); if (this.getValue(point).type === 'blob') throw new Error(this.t('BLOB values are read-only.')); }
   private async run(action: Action): Promise<void> {
@@ -920,18 +936,167 @@ export class SqliteEditor {
       } finally { this.busy = false; this.renderStatus(); }
     });
   }
+  private createLangSelect(initial: CellLanguage): HTMLSelectElement {
+    const select = element('select', 'neat-lang-select');
+    select.setAttribute('aria-label', this.t('Syntax'));
+    select.title = this.t('Syntax');
+    const options: Array<[CellLanguage, string]> = [
+      ['plain', this.t('Plain text')],
+      ['json', 'JSON'],
+      ['sql', 'SQL'],
+      ['xml', 'HTML / XML'],
+      ['markdown', 'Markdown'],
+      ['yaml', 'YAML'],
+    ];
+    for (const [val, text] of options) {
+      const option = element('option', '', text);
+      option.value = val;
+      select.append(option);
+    }
+    select.value = initial;
+    return select;
+  }
   private editCell(): void {
     void this.perform(async () => {
-      if (!this.cursor || !this.table) throw new Error(this.t('Select a cell first.')); const point = this.cursor; this.checkEditable(point); const table = this.table; const row = this.page.rows[point.row]!; const column = this.columns[point.column]!; const value = this.getValue(point);
-      const dialog = new Dialog(this.t('Edit value · {column}', { column: column.name }), this.locale); const editor = this.valueEditor(column, value, false); dialog.body.append(editor.root, element('p', 'muted dialog-hint', this.t('Enter: apply · Shift+Enter: new line · Esc: cancel')));
+      if (!this.cursor || !this.table) throw new Error(this.t('Select a cell first.'));
+      const point = this.cursor; const table = this.table; const row = this.page.rows[point.row]!; const column = this.columns[point.column]!; const value = this.getValue(point);
+      const cellLanguage = detectCellLanguage(column.name, column.type, value.type === 'null' ? '' : value.value);
+      if (!this.canEditPoint(point)) {
+        const dialog = new Dialog(this.t('View value · {column}', { column: column.name }), this.locale, 'neat-cell-dialog');
+        const field = element('div', 'value-field');
+        const label = element('label', '', column.name);
+        const meta = element('span', 'neat-value-meta');
+        const langSelect = this.createLangSelect(cellLanguage);
+        meta.append(langSelect, element('span', 'value-type', value.type.toUpperCase()));
+        label.append(meta);
+        const slot = element('div', 'neat-value-slot');
+        const ariaLabel = `${column.name} ${this.t('Value')}`;
+        const initialText = value.type === 'null' ? 'NULL' : value.value;
+        let activeCodeEditor: ReturnType<typeof createCodeEditor> | undefined;
+        let activeTextarea: HTMLTextAreaElement | undefined;
+        const readCurrent = () => activeCodeEditor ? activeCodeEditor.getValue() : (activeTextarea?.value ?? initialText);
+        const mount = (lang: CellLanguage, text: string, focusAfter: boolean) => {
+          activeCodeEditor?.destroy();
+          activeCodeEditor = undefined;
+          activeTextarea = undefined;
+          slot.replaceChildren();
+          if (lang !== 'plain') {
+            activeCodeEditor = createCodeEditor({ value: text, language: lang, readOnly: true, ariaLabel });
+            slot.append(activeCodeEditor.root);
+            if (focusAfter) requestAnimationFrame(() => activeCodeEditor?.focus());
+          } else {
+            const input = element('textarea');
+            input.rows = 8;
+            input.readOnly = true;
+            input.spellcheck = false;
+            input.value = text;
+            input.setAttribute('aria-label', ariaLabel);
+            activeTextarea = input;
+            slot.append(input);
+            if (focusAfter) requestAnimationFrame(() => input.focus());
+          }
+        };
+        mount(cellLanguage, initialText, cellLanguage !== 'plain');
+        langSelect.onchange = () => {
+          mount(langSelect.value as CellLanguage, readCurrent(), true);
+        };
+        field.append(label, slot);
+        dialog.onClose = () => { activeCodeEditor?.destroy(); activeCodeEditor = undefined; };
+        dialog.body.append(field, element('p', 'muted dialog-hint', this.t('Read-only · Select and copy text · Esc: close')));
+        const copyBtn = button(this.t('Copy'), () => {
+          const text = value.type === 'null' ? '' : value.value;
+          void this.host.request({ type: 'clipboardWrite', text }).catch(() => navigator.clipboard?.writeText(text));
+        });
+        dialog.showReadOnly(this.t('Close'), [copyBtn]);
+        return;
+      }
+      this.checkEditable(point);
+      const dialog = new Dialog(this.t('Edit value · {column}', { column: column.name }), this.locale, 'neat-cell-dialog');
       const submit = async () => { const next = editor.read(); if (!next) throw new Error(this.t('Choose a value type.')); await this.host.request({ type: 'edit', edits: [{ kind: 'update', table: table.name, key: row.key, column: column.name, value: next }] }); this.activeFlush = undefined; dialog.close(); await this.loadPage(); };
-      this.activeFlush = async () => { try { await submit(); } catch (error) { dialog.showError(error instanceof Error ? error.message : String(error)); throw error; } }; dialog.onClose = () => { this.activeFlush = undefined; }; dialog.show(this.t('Apply'), submit);
+      const editor = this.valueEditor(column, value, false, {
+        language: cellLanguage,
+        onSubmit: () => { void submit().catch(error => dialog.showError(error instanceof Error ? error.message : String(error))); },
+      });
+      dialog.body.append(editor.root, element('p', 'muted dialog-hint', this.t('Enter: apply · Shift+Enter: new line · Esc: cancel')));
+      this.activeFlush = async () => { try { await submit(); } catch (error) { dialog.showError(error instanceof Error ? error.message : String(error)); throw error; } };
+      dialog.onClose = () => { editor.destroy?.(); this.activeFlush = undefined; };
+      dialog.show(this.t('Apply'), submit, editor.typeControl ? [editor.typeControl] : []);
+      if (editor.focus) requestAnimationFrame(() => editor.focus?.());
     });
   }
-  private valueEditor(column: Column, initial?: Value, useDefault = true): { root: HTMLElement; read: () => Value | undefined } {
+  private valueEditor(column: Column, initial?: Value, useDefault = true, options?: { language?: CellLanguage; onSubmit?: () => void }): { root: HTMLElement; read: () => Value | undefined; focus?: () => void; destroy?: () => void; typeControl?: HTMLElement } {
     const root = element('div', 'value-field'); const label = element('label', '', column.name); const type = element('select'); type.setAttribute('aria-label', `${column.name} ${this.t('Type')}`);
     const types = useDefault ? ['default', 'text', 'integer', 'real', 'null'] : ['text', 'integer', 'real', 'null']; for (const value of types) { const option = element('option', '', value === 'default' ? `${this.t('Use default')}${column.defaultValue === null ? '' : ` · ${column.defaultValue}`}` : value === 'null' ? 'NULL' : value.toUpperCase()); option.value = value; type.append(option); } type.value = initial?.type ?? 'default';
-    const input = element('textarea'); input.rows = useDefault ? 1 : 6; input.value = initial?.value ?? ''; input.setAttribute('aria-label', `${column.name} ${this.t('Value')}`); input.spellcheck = false; const initialText = input.value;
+    const initialText = initial?.value ?? '';
+    if (!useDefault) {
+      const initialLang: CellLanguage = options?.language ?? 'plain';
+      const langSelect = this.createLangSelect(initialLang);
+      const meta = element('span', 'neat-value-meta');
+      meta.append(langSelect);
+      label.append(meta);
+      const typeControl = element('label', 'neat-save-type');
+      typeControl.append(element('span', '', this.t('Save as')), type);
+      const slot = element('div', 'neat-value-slot');
+      const ariaLabel = `${column.name} ${this.t('Value')}`;
+      let activeCodeEditor: ReturnType<typeof createCodeEditor> | undefined;
+      let activeTextarea: HTMLTextAreaElement | undefined;
+      const getText = () => activeCodeEditor ? activeCodeEditor.getValue() : (activeTextarea?.value ?? initialText);
+      const applyDisabled = () => {
+        const disabled = type.value === 'null' || type.value === 'default';
+        if (activeCodeEditor) activeCodeEditor.setDisabled(disabled);
+        if (activeTextarea) activeTextarea.disabled = disabled;
+      };
+      const mount = (lang: CellLanguage, text: string, focusAfter: boolean) => {
+        activeCodeEditor?.destroy();
+        activeCodeEditor = undefined;
+        activeTextarea = undefined;
+        slot.replaceChildren();
+        if (lang !== 'plain') {
+          activeCodeEditor = createCodeEditor({
+            value: text,
+            language: lang,
+            readOnly: false,
+            ariaLabel,
+            onSubmit: options?.onSubmit,
+          });
+          slot.append(activeCodeEditor.root);
+          applyDisabled();
+          if (focusAfter) requestAnimationFrame(() => activeCodeEditor?.focus());
+        } else {
+          const input = element('textarea');
+          input.rows = 6;
+          input.value = text;
+          input.setAttribute('aria-label', ariaLabel);
+          input.spellcheck = false;
+          activeTextarea = input;
+          slot.append(input);
+          applyDisabled();
+          if (focusAfter) requestAnimationFrame(() => input.focus());
+        }
+      };
+      mount(initialLang, initialText, false);
+      type.onchange = applyDisabled;
+      langSelect.onchange = () => {
+        mount(langSelect.value as CellLanguage, getText(), true);
+      };
+      root.append(label, slot);
+      return {
+        root,
+        typeControl,
+        focus: () => { if (activeCodeEditor) activeCodeEditor.focus(); else activeTextarea?.focus(); },
+        destroy: () => { activeCodeEditor?.destroy(); activeCodeEditor = undefined; },
+        read: () => {
+          const kind = type.value;
+          const text = getText();
+          if (kind === 'default') return undefined;
+          if (initial && kind === initial.type && text === initialText) return initial;
+          if (kind === 'integer' && !/^[+-]?\d+$/.test(text)) throw new Error(this.t('Integer values must be whole numbers.'));
+          if (kind === 'real' && (!text.trim() || !Number.isFinite(Number(text)))) throw new Error(this.t('Real values must be finite numbers.'));
+          return { type: kind as Value['type'], value: kind === 'null' ? '' : text };
+        },
+      };
+    }
+    const input = element('textarea'); input.rows = useDefault ? 1 : 6; input.value = initialText; input.setAttribute('aria-label', `${column.name} ${this.t('Value')}`); input.spellcheck = false;
     const update = () => { input.disabled = type.value === 'null' || type.value === 'default'; }; type.onchange = update; update(); label.append(type); root.append(label, input);
     return { root, read: () => { const kind = type.value; if (kind === 'default') return undefined; if (initial && kind === initial.type && input.value === initialText) return initial; if (kind === 'integer' && !/^[+-]?\d+$/.test(input.value)) throw new Error(this.t('Integer values must be whole numbers.')); if (kind === 'real' && (!input.value.trim() || !Number.isFinite(Number(input.value)))) throw new Error(this.t('Real values must be finite numbers.')); return { type: kind as Value['type'], value: kind === 'null' ? '' : input.value }; } };
   }
@@ -1091,13 +1256,13 @@ export class SqliteEditor {
       ['Edit record…', () => { this.selection.selectRows([row]); this.renderSelection(); this.editRecord(); }, undefined, this.editable],
       ['Duplicate selected records…', () => this.duplicateRecords(), undefined, this.editable], cell.delete
     ], opener);
-    if (!this.editable) this.activeMenu?.querySelectorAll<HTMLButtonElement>('button:disabled').forEach(control => { control.title = this.t('Read-only: {reason}', { reason: this.t(this.table?.reason ?? 'Read-only database') }); });
+    if (!this.editable) this.activeMenu?.querySelectorAll<HTMLButtonElement>('button:disabled').forEach(control => { control.title = this.t('Read-only: {reason}', { reason: this.tDynamic(this.table?.reason ?? 'Read-only database') }); });
   }
   private cellMenu(x: number, y: number): void { const cell = this.cellCommands(); this.floatingMenu(x, y, [cell.edit, ['Edit record…', () => this.editRecord()], ['Fill selection…', () => this.fillSelection(), undefined, this.editable], ['Fill down', () => void this.fillDown(), undefined, this.editable], ['Duplicate selected records…', () => this.duplicateRecords(), undefined, this.editable], ['Open related record…', () => this.relatedRecord()], cell.copy, cell.copyHeaders, cell.paste, cell.null, cell.empty, cell.delete]); }
   private floatingMenu(x: number, y: number, commands: Command[], opener?: HTMLElement): void {
     const focus = opener ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : this.viewport);
     this.closeMenu(); const menu = this.commandMenu(commands, focus); document.body.append(menu); this.activeMenu = menu; this.retainMenuAnchor(opener);
-    menu.style.left = `${Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4))}px`; menu.querySelector<HTMLButtonElement>(':scope > button:enabled')?.focus();
+    menu.style.left = `${Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4))}px`; menu.focus({ preventScroll: true });
   }
   private chooseColumns(): void { if (!this.table) return; const dialog = new Dialog(this.t('Choose columns…'), this.locale); const fields = this.table.columns.map(column => { const label = element('label', 'checkbox-field'); const checkbox = element('input'); checkbox.type = 'checkbox'; checkbox.checked = !this.view.hidden.includes(column.name); label.append(checkbox, document.createTextNode(column.name)); dialog.body.append(label); return { column, checkbox }; }); dialog.show(this.t('Apply'), () => { if (!fields.some(field => field.checkbox.checked)) throw new Error(this.t('Keep at least one column visible.')); this.view.hidden = fields.filter(field => !field.checkbox.checked).map(field => field.column.name); this.selection.clear(); this.persist(); this.renderContent(); }); }
   private languageSubmenu(parent: HTMLElement, control: HTMLButtonElement): void {
@@ -1243,7 +1408,7 @@ export class SqliteEditor {
     const scroll = { top: this.view.scrollTop, left: this.view.scrollLeft };
     const showTab = (value: typeof tab) => { this.tab = value; this.renderLayout(); this.renderContext(); this.renderContent(); this.renderStatus(); };
     const target = (selector: string, fallback: HTMLElement = this.viewport): HTMLElement => this.root.querySelector<HTMLElement>(selector) ?? fallback;
-    const menu = (name: string) => { const entry = [...this.menuOpeners].find(([control]) => control.textContent === this.t(name)); if (entry) this.openMenu(entry[0], entry[1]()); };
+    const menu = (name: TranslationKey) => { const entry = [...this.menuOpeners].find(([control]) => control.textContent === this.t(name)); if (entry) this.openMenu(entry[0], entry[1]()); };
     const heading = () => target('[data-header-column="0"]');
     const steps: GuideStep[] = [
       { title: 'Choose a table', text: 'Choose a table or view here. Search the list by name. Switching tables keeps your unsaved edits.',

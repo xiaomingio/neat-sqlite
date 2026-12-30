@@ -74,10 +74,7 @@ function scopeSingleSelector(raw, scope) {
   if (sel.startsWith('body ')) return `${scope} ${sel.slice('body '.length)}`;
   if (sel.startsWith('body.') || sel.startsWith('body[')) return `${scope}${sel.slice('body'.length)}`;
   if (sel.startsWith('html ')) return `${scope} ${sel.slice('html '.length)}`;
-  if (sel === '#app') return scope;
   if (sel === '*') return `${scope} *, ${scope} *::before, ${scope} *::after`;
-  if (sel === '.sqlite-editor' || sel.startsWith('.sqlite-editor[') || sel.startsWith('.sqlite-editor.') || sel.startsWith('.sqlite-editor:')) return `${scope}${sel}`;
-  if (sel.startsWith('.sqlite-editor ')) return `${scope}${sel}`;
   if (sel.startsWith(scope)) return sel;
   return `${scope} ${sel}`;
 }

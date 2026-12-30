@@ -10,6 +10,8 @@ test('messages interpolate parameters after translation and leave unknown text i
   assert.equal(english.t('Delete {count} records?', { count: 3 }), 'Delete 3 records?');
   assert.equal(chinese.t('Delete {count} records?', { count: 3 }), '删除 3 条记录？');
   assert.equal(chinese.t('Filter {column}', { column: '{count}' }), '筛选 {count}');
-  assert.equal(chinese.t('A database error mentioning {braces}'), 'A database error mentioning {braces}');
+  assert.equal(chinese.tDynamic('A database error mentioning {braces}'), 'A database error mentioning {braces}');
+  assert.equal(chinese.tDynamic('Delete {count} records?', { count: 3 }), '删除 3 条记录？');
+  assert.equal(chinese.tDynamic('toString'), 'toString');
   assert.equal(english.t('Rows: {start}–{end}', { start: 1, end: 200 }), 'Rows: 1–200');
 });

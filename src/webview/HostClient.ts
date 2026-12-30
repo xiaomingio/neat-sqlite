@@ -2,10 +2,12 @@
 Purpose: Correlate webview requests with host responses and persist editor preferences.
 */
 import type { Action, Response, Result, Status } from '../protocol';
+import { createVscodePreferencesStore } from '../vscode/VscodePreferencesStore';
 type Api = { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): void };
 declare const acquireVsCodeApi: () => Api;
 export class HostClient {
   private readonly api = acquireVsCodeApi();
+  private readonly preferencesStore = createVscodePreferencesStore(this.api);
   private sequence = 0;
   private readonly pending = new Map<number, { resolve: (result: Result) => void; reject: (error: Error) => void }>();
   onStatus?: (status: Status, external?: boolean) => void;
@@ -35,5 +37,11 @@ export class HostClient {
     });
   }
   getState<T>(): T | undefined { return this.api.getState() as T | undefined; }
-  setState(state: unknown): void { this.api.setState(state); }
+  setState(state: unknown): void {
+    if (state && typeof state === 'object' && !Array.isArray(state)) {
+      void this.preferencesStore.save(state as Record<string, unknown>);
+      return;
+    }
+    this.api.setState(state);
+  }
 }

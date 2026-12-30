@@ -20,7 +20,7 @@ html.light [data-orca-plugin="neat-sqlite"],
   --hover: var(--orca-accent, rgba(31, 35, 40, 0.055));
   --accent: #0969da;
   --primary-fg: #ffffff;
-  --selection: rgba(9, 105, 218, 0.12);
+  --selection: color-mix(in srgb, #0969da 13%, var(--bg));
   --error: var(--orca-destructive, #cf222e);
   --shadow: rgba(31, 35, 40, 0.12);
 
@@ -46,7 +46,7 @@ html.dark [data-orca-plugin="neat-sqlite"],
   --hover: var(--orca-accent, rgba(255, 255, 255, 0.065));
   --accent: #58a6ff;
   --primary-fg: #14161a;
-  --selection: rgba(88, 166, 255, 0.18);
+  --selection: color-mix(in srgb, #58a6ff 20%, var(--bg));
   --error: var(--orca-destructive, #ff7b72);
   --shadow: rgba(0, 0, 0, 0.36);
 

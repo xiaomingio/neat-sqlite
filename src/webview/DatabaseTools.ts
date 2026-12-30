@@ -4,15 +4,15 @@ Purpose: Own CSV mapping, schema actions and database maintenance dialogs.
 import type { Column, CsvMapping, Query, Table } from '../protocol';
 import { quoteIdentifier } from '../ColumnFilter';
 import { HostClient } from './HostClient';
-import { Locale } from './Locale';
+import { Locale, type TranslationKey } from './Locale';
 import { Dialog, button, element } from './Dialog';
 type Context = { table?: Table; query: Query };
 export class DatabaseTools {
   constructor(private readonly host: HostClient, private readonly locale: Locale, private readonly context: () => Context, private readonly refresh: (schema?: boolean) => Promise<void>, private readonly reportError: (error: unknown) => void) {}
-  private t(text: string, params?: Record<string, string | number>): string { return this.locale.t(text, params); }
-  private field(label: string, input: HTMLElement): HTMLLabelElement { const field = element('label', 'tool-field', this.t(label)); field.append(input); return field; }
-  private input(label: string, value = ''): HTMLInputElement { const input = element('input'); input.value = value; input.setAttribute('aria-label', this.t(label)); return input; }
-  private select(label: string, values: { value: string; label: string }[]): HTMLSelectElement { const select = element('select'); select.setAttribute('aria-label', this.t(label)); for (const entry of values) { const option = element('option', '', this.t(entry.label)); option.value = entry.value; select.append(option); } return select; }
+  private t(text: TranslationKey, params?: Record<string, string | number>): string { return this.locale.t(text, params); }
+  private field(label: TranslationKey, input: HTMLElement): HTMLLabelElement { const field = element('label', 'tool-field', this.t(label)); field.append(input); return field; }
+  private input(label: TranslationKey, value = ''): HTMLInputElement { const input = element('input'); input.value = value; input.setAttribute('aria-label', this.t(label)); return input; }
+  private select(ariaLabel: string, values: { value: string; label: string }[]): HTMLSelectElement { const select = element('select'); select.setAttribute('aria-label', ariaLabel); for (const entry of values) { const option = element('option', '', entry.label); option.value = entry.value; select.append(option); } return select; }
   async importCsv(): Promise<void> {
     try { const { table } = this.context(); if (!table?.editable) throw new Error(this.t('The selected table is read-only.')); const text = (await this.host.request({ type: 'csvRead' })).text; if (text === undefined) return;
       const csv = (await this.host.request({ type: 'csvPreview', text })).csv; if (!csv) return;
@@ -22,9 +22,9 @@ export class DatabaseTools {
       const mapping: { column: string; source: HTMLSelectElement; type: HTMLSelectElement; empty: HTMLSelectElement }[] = [];
       const mappings = element('div', 'csv-mappings');
       for (const column of table.columns.filter(column => !column.generated)) {
-        const row = element('div', 'csv-mapping'); const source = this.select(`${column.name} ${this.t("CSV source")}`, [{ value: '-1', label: 'Skip / use default' }, ...csv.headers.map((header, index) => ({ value: String(index), label: `${index + 1}. ${header}` }))]); const match = csv.headers.findIndex(header => header === column.name); source.value = String(match);
+        const row = element('div', 'csv-mapping'); const source = this.select(`${column.name} ${this.t("CSV source")}`, [{ value: '-1', label: this.t('Skip / use default') }, ...csv.headers.map((header, index) => ({ value: String(index), label: `${index + 1}. ${header}` }))]); const match = csv.headers.findIndex(header => header === column.name); source.value = String(match);
         const type = this.select(`${column.name} ${this.t("Type")}`, ['auto', 'text', 'integer', 'real'].map(value => ({ value, label: value.toUpperCase() }))); type.value = 'text';
-        const empty = this.select(`${column.name} ${this.t("Empty fields")}`, [{ value: 'text', label: 'Empty text' }, { value: 'null', label: 'NULL' }, { value: 'default', label: 'Use default' }]);
+        const empty = this.select(`${column.name} ${this.t("Empty fields")}`, [{ value: 'text', label: this.t('Empty text') }, { value: 'null', label: 'NULL' }, { value: 'default', label: this.t('Use default') }]);
         row.append(element('strong', '', column.name), this.field('CSV source', source), this.field('Type', type), this.field('Empty fields', empty)); mappings.append(row); mapping.push({ column: column.name, source, type, empty });
       }
       dialog.body.append(mappings, element('h3', '', this.t('CSV preview'))); const preview = element('div', 'csv-preview'); const grid = element('table', 'structure-table'); const head = element('tr'); for (const header of csv.headers) head.append(element('th', '', header)); grid.append(head); for (const values of csv.rows.slice(0, 8)) { const row = element('tr'); for (const value of values) row.append(element('td', '', value)); grid.append(row); } preview.append(grid); dialog.body.append(preview);
@@ -35,10 +35,10 @@ export class DatabaseTools {
     const table = this.context().table;
     if (!table || table.kind !== 'table') { this.reportError(new Error(this.t('Choose a table to edit its columns.'))); return; }
     if (action !== 'add' && !column) { this.reportError(new Error(this.t('Choose a column.'))); return; }
-    const titles = { add: 'Add column…', rename: 'Rename column…', delete: 'Delete column…' };
+    const titles = { add: 'Add column…', rename: 'Rename column…', delete: 'Delete column…' } as const;
     const dialog = new Dialog(this.t(titles[action]), this.locale);
     const name = this.input(action === 'rename' ? 'New name' : 'Column name', action === 'rename' ? column!.name : '');
-    const type = this.select('Type', ['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NUMERIC'].map(value => ({ value, label: value })));
+    const type = this.select(this.t('Type'), ['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NUMERIC'].map(value => ({ value, label: value })));
     const quote = (value: string): string => { if (!value.trim()) throw new Error(this.t('Enter a name.')); return quoteIdentifier(value); };
     const statement = () => action === 'add' ? `ALTER TABLE ${quote(table.name)} ADD COLUMN ${quote(name.value)} ${type.value}` : action === 'rename' ? `ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(column!.name)} TO ${quote(name.value)}` : `ALTER TABLE ${quote(table.name)} DROP COLUMN ${quote(column!.name)}`;
     const preview = element('pre', 'sql-preview'); preview.setAttribute('aria-label', this.t('SQL preview'));
@@ -54,11 +54,11 @@ export class DatabaseTools {
   }
   schema(initial: 'table' | 'column'): void {
     const table = this.context().table; const dialog = new Dialog(this.t('Edit database structure'), this.locale);
-    const operation = this.select('Operation', [{ value: 'table', label: 'Create table' }, ...(table?.kind === 'table' ? [{ value: 'column', label: 'Add column' }, { value: 'rename', label: 'Rename column' }, { value: 'dropColumn', label: 'Delete column' }, { value: 'index', label: 'Create index' }, { value: 'dropIndex', label: 'Drop index' }] : []), { value: 'view', label: 'Create view' }, { value: 'dropView', label: 'Drop view' }]); operation.value = initial === 'column' && table?.kind !== 'table' ? 'view' : initial;
+    const operation = this.select(this.t('Operation'), [{ value: 'table', label: this.t('Create table') }, ...(table?.kind === 'table' ? [{ value: 'column', label: this.t('Add column') }, { value: 'rename', label: this.t('Rename column') }, { value: 'dropColumn', label: this.t('Delete column') }, { value: 'index', label: this.t('Create index') }, { value: 'dropIndex', label: this.t('Drop index') }] : []), { value: 'view', label: this.t('Create view') }, { value: 'dropView', label: this.t('Drop view') }]); operation.value = initial === 'column' && table?.kind !== 'table' ? 'view' : initial;
     const fields = element('div', 'tool-fields'); const preview = element('pre', 'sql-preview'); let statement = () => '';
     const quote = (value: string): string => { if (!value.trim()) throw new Error(this.t('Enter a name.')); return `"${value.replaceAll('"', '""')}"`; };
     const render = () => {
-      fields.replaceChildren(); const name = this.input('Name'); const definition = element('textarea'); definition.rows = 5; definition.onkeydown = event => { if (event.key === 'Enter') event.stopPropagation(); }; definition.setAttribute('aria-label', this.t('SQL definition')); const column = this.select('Column', (table?.columns ?? []).map(column => ({ value: column.name, label: column.name }))); const type = this.select('Type', ['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NUMERIC'].map(value => ({ value, label: value })));
+      fields.replaceChildren(); const name = this.input('Name'); const definition = element('textarea'); definition.rows = 5; definition.onkeydown = event => { if (event.key === 'Enter') event.stopPropagation(); }; definition.setAttribute('aria-label', this.t('SQL definition')); const column = this.select(this.t('Column'), (table?.columns ?? []).map(column => ({ value: column.name, label: column.name }))); const type = this.select(this.t('Type'), ['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NUMERIC'].map(value => ({ value, label: value })));
       const unique = element('input'); unique.type = 'checkbox'; const uniqueLabel = element('label', 'checkbox-field'); uniqueLabel.append(unique, document.createTextNode(this.t('Unique index')));
       switch (operation.value) {
         case 'table': name.value = 'new_table'; definition.value = 'id INTEGER PRIMARY KEY,\nname TEXT NOT NULL'; fields.append(this.field('Table name', name), this.field('Column definitions', definition)); statement = () => `CREATE TABLE ${quote(name.value)} (${definition.value})`; break;
@@ -66,7 +66,7 @@ export class DatabaseTools {
         case 'rename': fields.append(this.field('Column', column), this.field('New name', name)); statement = () => `ALTER TABLE ${quote(table!.name)} RENAME COLUMN ${quote(column.value)} TO ${quote(name.value)}`; break;
         case 'dropColumn': fields.append(this.field('Column', column), element('p', '', this.t('Deleting a column permanently removes its values. SQLite rewrites the table data. Indexes, keys, and views can prevent this change.'))); statement = () => `ALTER TABLE ${quote(table!.name)} DROP COLUMN ${quote(column.value)}`; break;
         case 'index': name.value = `${table!.name}_index`; fields.append(this.field('Index name', name), this.field('Column', column), uniqueLabel); statement = () => `CREATE ${unique.checked ? 'UNIQUE ' : ''}INDEX ${quote(name.value)} ON ${quote(table!.name)} (${quote(column.value)})`; break;
-        case 'dropIndex': { const indexes = (table!.indexes as { name: string; origin: string }[]).filter(index => index.origin === 'c'); const selected = this.select('Index', indexes.map(index => ({ value: index.name, label: index.name }))); fields.append(this.field('Index', selected)); statement = () => `DROP INDEX ${quote(selected.value)}`; break; }
+        case 'dropIndex': { const indexes = (table!.indexes as { name: string; origin: string }[]).filter(index => index.origin === 'c'); const selected = this.select(this.t('Index'), indexes.map(index => ({ value: index.name, label: index.name }))); fields.append(this.field('Index', selected)); statement = () => `DROP INDEX ${quote(selected.value)}`; break; }
         case 'view': name.value = 'new_view'; definition.value = table ? `SELECT * FROM ${quote(table.name)}` : 'SELECT 1 AS value'; fields.append(this.field('View name', name), this.field('SELECT statement', definition)); statement = () => `CREATE VIEW ${quote(name.value)} AS ${definition.value}`; break;
         case 'dropView': fields.append(this.field('View name', name)); if (table?.kind === 'view') name.value = table.name; statement = () => `DROP VIEW ${quote(name.value)}`; break;
       }

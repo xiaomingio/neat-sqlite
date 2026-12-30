@@ -46,18 +46,23 @@ function placeholders(text: string): string[] {
   return [...new Set([...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]!))].sort();
 }
 
-function loadChineseDictionary(): Map<string, string> {
+function loadChineseDictionary(): { dict: Map<string, string>; duplicates: string[] } {
   const localePath = join(webviewDir, 'Locale.ts');
   const sf = ts.createSourceFile(localePath, readFileSync(localePath, 'utf8'), ts.ScriptTarget.ESNext, true);
   const dict = new Map<string, string>();
+  const duplicates: string[] = [];
   const visit = (node: ts.Node): void => {
     if (
       ts.isVariableDeclaration(node) &&
       node.name.getText() === 'chinese' &&
-      node.initializer &&
-      ts.isObjectLiteralExpression(node.initializer)
+      node.initializer
     ) {
-      for (const prop of node.initializer.properties) {
+      let init: ts.Expression = node.initializer;
+      while (ts.isSatisfiesExpression(init) || ts.isAsExpression(init) || ts.isParenthesizedExpression(init)) {
+        init = init.expression;
+      }
+      if (!ts.isObjectLiteralExpression(init)) return;
+      for (const prop of init.properties) {
         if (!ts.isPropertyAssignment(prop)) continue;
         const key = ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name)
           ? prop.name.text
@@ -67,14 +72,39 @@ function loadChineseDictionary(): Map<string, string> {
         const val = ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer)
           ? prop.initializer.text
           : null;
-        if (key !== null && val !== null) dict.set(key, val);
+        if (key !== null && val !== null) {
+          if (dict.has(key)) duplicates.push(key);
+          dict.set(key, val);
+        }
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return dict;
+  return { dict, duplicates };
 }
+
+function collectStringLiterals(node: ts.Expression, out: Set<string>): void {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    out.add(node.text);
+    return;
+  }
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) {
+    collectStringLiterals(node.expression, out);
+    return;
+  }
+  if (ts.isConditionalExpression(node)) {
+    collectStringLiterals(node.whenTrue, out);
+    collectStringLiterals(node.whenFalse, out);
+  }
+}
+
+const WRAPPER_KEY_ARGS: Record<string, Record<string, number[]>> = {
+  'DatabaseTools.ts': { field: [0], input: [0] },
+  'SearchPanel.ts': { toggle: [2], iconButton: [1] },
+  'SqlWorkspace.ts': { fill: [1] },
+  'SqliteEditor.ts': { menu: [0] },
+};
 
 function collectUsedTranslationKeys(): Set<string> {
   const keys = new Set<string>();
@@ -82,20 +112,43 @@ function collectUsedTranslationKeys(): Set<string> {
     if (!file.endsWith('.ts') || file === 'Locale.ts') continue;
     const full = join(webviewDir, file);
     const sf = ts.createSourceFile(full, readFileSync(full, 'utf8'), ts.ScriptTarget.ESNext, true);
+    const wrappers = WRAPPER_KEY_ARGS[file] ?? {};
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node) && node.arguments.length >= 1) {
         const expr = node.expression;
+        const isTranslateMethod = (name: string) => name === 't' || name === 'tDynamic';
         const isTranslateCall =
-          (ts.isIdentifier(expr) && expr.text === 't') ||
+          (ts.isIdentifier(expr) && isTranslateMethod(expr.text)) ||
           (ts.isPropertyAccessExpression(expr) &&
-            expr.name.text === 't' &&
+            isTranslateMethod(expr.name.text) &&
             (expr.expression.kind === ts.SyntaxKind.ThisKeyword ||
               (ts.isIdentifier(expr.expression) && expr.expression.text === 'locale') ||
               (ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === 'locale')));
-        const arg = node.arguments[0]!;
-        if (isTranslateCall && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) {
-          keys.add(arg.text);
+        if (isTranslateCall) {
+          collectStringLiterals(node.arguments[0]!, keys);
         }
+        const wrapperName =
+          ts.isIdentifier(expr)
+            ? expr.text
+            : ts.isPropertyAccessExpression(expr) && expr.expression.kind === ts.SyntaxKind.ThisKeyword
+              ? expr.name.text
+              : null;
+        if (wrapperName && Object.hasOwn(wrappers, wrapperName)) {
+          for (const argIndex of wrappers[wrapperName]!) {
+            const arg = node.arguments[argIndex];
+            if (arg) collectStringLiterals(arg, keys);
+          }
+        }
+      }
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(node.left) &&
+        node.left.name.text === 'tooltip' &&
+        ts.isPropertyAccessExpression(node.left.expression) &&
+        node.left.expression.name.text === 'dataset'
+      ) {
+        collectStringLiterals(node.right, keys);
       }
       ts.forEachChild(node, visit);
     };
@@ -136,8 +189,30 @@ function collectCssClasses(filePath: string): Set<string> {
   return classes;
 }
 
-test('all literal translation keys in src/webview exist in Locale.ts with matching placeholders', () => {
-  const dict = loadChineseDictionary();
+test('Locale.ts dictionary has no duplicate keys, empty values, or placeholder mismatches', () => {
+  const { dict, duplicates } = loadChineseDictionary();
+  assert.ok(dict.size > 0, 'Chinese dictionary must not be empty');
+  assert.deepEqual(duplicates, [], `Duplicate Chinese translation keys: ${duplicates.join(' | ')}`);
+
+  const empty: string[] = [];
+  const mismatches: string[] = [];
+  for (const [key, translated] of dict.entries()) {
+    if (!translated.trim()) {
+      empty.push(key);
+      continue;
+    }
+    const sourcePlaceholders = placeholders(key);
+    const targetPlaceholders = placeholders(translated);
+    if (sourcePlaceholders.join(',') !== targetPlaceholders.join(',')) {
+      mismatches.push(`${key} (expected {${sourcePlaceholders.join(', ')}}, got {${targetPlaceholders.join(', ')}})`);
+    }
+  }
+  assert.deepEqual(empty, [], `Empty Chinese translations: ${empty.join(' | ')}`);
+  assert.deepEqual(mismatches, [], `Placeholder mismatches: ${mismatches.join(' | ')}`);
+});
+
+test('all direct, wrapper, conditional, and tooltip translation keys in src/webview exist in Locale.ts with matching placeholders', () => {
+  const { dict } = loadChineseDictionary();
   assert.ok(dict.size > 0, 'Chinese dictionary must not be empty');
   const used = collectUsedTranslationKeys();
   assert.ok(used.size > 0, 'Expected translation key call sites in src/webview/*.ts');

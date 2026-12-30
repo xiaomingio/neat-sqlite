@@ -2,11 +2,11 @@
 Purpose: Walk through real editor controls with a positioned spotlight and restore the editor on exit.
 */
 import { button, element } from './Dialog';
-import type { Locale } from './Locale';
+import type { Locale, TranslationKey } from './Locale';
 
 export type GuideStep = {
-  title: string;
-  text: string;
+  title: TranslationKey;
+  text: TranslationKey;
   target: () => HTMLElement;
   enter?: () => void;
   leave?: () => void;

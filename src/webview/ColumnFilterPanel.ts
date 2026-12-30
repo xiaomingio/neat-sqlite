@@ -6,7 +6,7 @@ import { compileFilters } from '../ColumnFilter';
 import { button, element } from './Dialog';
 import { setIcon } from './Icons';
 import type { HostClient } from './HostClient';
-import type { Locale } from './Locale';
+import type { Locale, TranslationKey } from './Locale';
 type Mode = ColumnFilter['mode'];
 export class ColumnFilterPanel {
   readonly root = element('div', 'column-filter-panel');
@@ -25,7 +25,7 @@ export class ColumnFilterPanel {
     this.root.setAttribute('role', 'dialog'); this.root.setAttribute('aria-label', `${this.t('Column filter')} · ${column}`);
     this.error.setAttribute('role', 'alert'); const active = query.filters?.find(filter => filter.column === column); if (active) this.drafts.set(active.mode, structuredClone(active));
     this.mode.setAttribute('aria-label', this.t('Filter type'));
-    for (const [value, text] of [['text', 'Text'], ['regex', 'Regular expression'], ['values', 'Values'], ['number', 'Number'], ['empty', 'Empty'], ['notEmpty', 'Not empty'], ['custom', 'Custom']]) { const option = element('option', '', this.t(text!)); option.value = value!; this.mode.append(option); }
+    for (const [value, text] of [['text', 'Text'], ['regex', 'Regular expression'], ['values', 'Values'], ['number', 'Number'], ['empty', 'Empty'], ['notEmpty', 'Not empty'], ['custom', 'Custom']] as const) { const option = element('option', '', this.t(text)); option.value = value; this.mode.append(option); }
     this.mode.value = active?.mode ?? 'text'; this.mode.onchange = () => { this.error.textContent = ''; this.draw(); };
     const heading = element('header', 'filter-heading'); heading.append(element('strong', '', `${this.t('Column filter')} · ${column}`), button('', close, 'icon-button')); setIcon(heading.lastElementChild as HTMLButtonElement, 'close');
     (heading.lastElementChild as HTMLButtonElement).setAttribute('aria-label', this.t('Close'));
@@ -38,7 +38,7 @@ export class ColumnFilterPanel {
     this.draw();
     this.root.onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); close(); } else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !(event.target instanceof HTMLTextAreaElement)) { event.preventDefault(); if (!this.apply.disabled) this.apply.click(); } };
   }
-  private t(text: string): string { return this.locale.t(text); }
+  private t(text: TranslationKey): string { return this.locale.t(text); }
   private get draft(): ColumnFilter {
     const mode = this.mode.value as Mode; let draft = this.drafts.get(mode); if (draft) return draft;
     switch (mode) {
@@ -57,7 +57,7 @@ export class ColumnFilterPanel {
       input.oninput = () => { draft.text = input.value; this.updatePreview(); }; this.controls.append(input);
     } else if (draft.mode === 'number') {
       const operator = element('select'); operator.setAttribute('aria-label', this.t('Number comparison'));
-      for (const [value, label] of [['eq', '='], ['ne', '≠'], ['gt', '>'], ['gte', '≥'], ['lt', '<'], ['lte', '≤'], ['between', 'Between']]) { const option = element('option', '', this.t(label!)); option.value = value!; operator.append(option); } operator.value = draft.operator;
+      for (const [value, label] of [['eq', '='], ['ne', '≠'], ['gt', '>'], ['gte', '≥'], ['lt', '<'], ['lte', '≤'], ['between', this.t('Between')]] as const) { const option = element('option', '', label); option.value = value; operator.append(option); } operator.value = draft.operator;
       const minimum = element('input'); minimum.inputMode = 'decimal'; minimum.value = draft.value; minimum.setAttribute('aria-label', this.t('Filter number')); minimum.placeholder = this.t('Value');
       const maximum = element('input'); maximum.inputMode = 'decimal'; maximum.value = draft.max ?? ''; maximum.setAttribute('aria-label', this.t('Filter maximum')); maximum.placeholder = this.t('Maximum'); maximum.hidden = draft.operator !== 'between';
       operator.onchange = () => { draft.operator = operator.value as typeof draft.operator; maximum.hidden = draft.operator !== 'between'; this.updatePreview(); };
