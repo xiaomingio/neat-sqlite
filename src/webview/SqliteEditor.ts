@@ -618,6 +618,8 @@ export class SqliteEditor {
         const ghost = element('div', 'neat-column-drag-ghost');
         ghost.setAttribute('aria-hidden', 'true');
         ghost.style.width = `${width}px`;
+        ghost.style.maxHeight = `${Math.max(120, Math.round(viewportRect.height))}px`;
+        ghost.style.overflow = 'hidden';
 
         const headerClone = heading.cloneNode(true) as HTMLElement;
         headerClone.querySelector('.column-resize')?.remove();
@@ -630,10 +632,7 @@ export class SqliteEditor {
         headerClone.style.top = '';
         ghost.append(headerClone);
 
-        const maxPreviewRows = 6;
-        let previewCount = 0;
         for (const row of this.cells) {
-          if (previewCount >= maxPreviewRows) break;
           const cell = row[columnIndex];
           if (!cell) continue;
           const rect = cell.getBoundingClientRect();
@@ -648,7 +647,6 @@ export class SqliteEditor {
           copy.style.left = '';
           copy.style.top = '';
           ghost.append(copy);
-          previewCount++;
         }
 
         document.body.append(ghost);

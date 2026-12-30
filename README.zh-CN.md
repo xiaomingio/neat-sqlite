@@ -83,6 +83,14 @@ CSV 第一行为字段名，文件最多 8 MiB、10,000 条记录。导入时映
 - **VS Code**：在 VS Code 扩展列表中安装 **Neat SQLite - Database Editor**，或运行 `npm run package:vscode` 构建当前平台的 VSIX，在 VS Code 中选择 **扩展 → 从 VSIX 安装…**。打开 `.sqlite`、`.sqlite3`、`.db` 或 `.db3` 文件，或运行 **Neat SQLite: Open Database** 命令。
 - **Orca**：运行 `npm run build:orca` 构建基于 `sql.js` WebAssembly（零原生依赖）的插件包，然后将 `build/orca/` 目录加载到 Orca（例如 `orca plugin dev load ./build/orca`）。即可在 Orca 自定义编辑器中直接打开 `.sqlite`、`.sqlite3`、`.db` 或 `.db3` 文件。
 
+## 已知限制（Orca）
+
+截至 **Orca 1.4.326（Plugin API 1.10）**：
+
+- **内存 WASM 与大库限制**：Orca 端使用 `sql.js`（WebAssembly）在内存中运行，打开与保存均为完整字节传输，超大数据库受宿主单文件上限与内存限制。大型数据库请使用 VS Code 版（原生 `sqlite3`）。
+- **不支持 `-wal` / `-shm` 伴生文件**：沙箱无磁盘路径访问权限，无法读取同目录 `-wal` / `-shm` 文件；外部进程尚未 checkpoint 的 WAL 写入在 Orca 中不可见。
+- **重 SQL 同步执行**：单条重 SQL 在 WASM 主线程同步执行，无法像 VS Code 原生连接那样在 5 秒处强制中断。
+
 ## 本地开发
 
 需要 Node.js 22 及以上版本和 npm：

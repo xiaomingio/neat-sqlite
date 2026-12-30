@@ -83,6 +83,14 @@ Regular expressions use budgeted RE2 matching in the backend after SQLite applie
 - **VS Code**: Install **Neat SQLite - Database Editor** from the VS Code Extensions view, or build a platform-specific VSIX with `npm run package:vscode`, then choose **Extensions → Install from VSIX…**. Open a `.sqlite`, `.sqlite3`, `.db`, or `.db3` file, or run **Neat SQLite: Open Database**.
 - **Orca**: Build the zero-native-dependency WASM bundle with `npm run build:orca` and load the `build/orca/` directory as a plugin (`orca plugin dev load ./build/orca` or install it in Orca). Open any `.sqlite`, `.sqlite3`, `.db`, or `.db3` file directly in Orca's custom editor.
 
+## Known Limitations (Orca)
+
+As of **Orca 1.4.326 (Plugin API 1.10)**:
+
+- **In-memory WASM & file size**: Orca runs `sql.js` (WebAssembly) in memory and transfers full database bytes on load/save, so very large SQLite databases are limited by Orca's host document size cap and frame memory. Use the VS Code extension (native `sqlite3`) for large databases.
+- **No `-wal` / `-shm` sidecar access**: Without filesystem path access, Orca cannot read sibling `-wal` / `-shm` files; uncommitted WAL writes from external processes are not visible until checkpointed.
+- **Synchronous SQL execution**: Heavy SQL statements run synchronously inside the frame's WASM thread and cannot be force-interrupted at 5 seconds like native connections in VS Code.
+
 ## Development
 
 Use Node.js 22 or newer and npm:
